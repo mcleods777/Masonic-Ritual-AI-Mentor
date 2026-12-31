@@ -10,8 +10,7 @@ import { estimateCost } from "@/lib/pricing";
  * Uses streamGenerateContent with Server-Sent Events so Gemini starts
  * emitting PCM audio chunks as they're generated instead of buffering
  * the entire response. Total response time drops from 2-5s (batch) to
- * ~0.7-1s (streaming) for typical ritual lines, matching the Voxtral
- * route's responsiveness.
+ * ~0.7-1s (streaming) for typical ritual lines.
  *
  * Client sends { text, style, voice }; server concatenates the Gemini
  * audio-tag prompt "[style] text" (review decision 3A), then:
@@ -139,7 +138,7 @@ export async function POST(request: NextRequest) {
 
   // Try each model in order. 429 (quota) → fall through to next model.
   // Any other non-2xx is a real failure: surface immediately so the client
-  // fallback chain (Voxtral → browser) can take over.
+  // fallback chain (Google Cloud → browser) can take over.
   const models = getGeminiModels();
   let resp: Response | null = null;
   let servedBy: string | null = null;

@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
   roleToGroup,
-  VOXTRAL_ROLE_OPTIONS,
   GEMINI_ROLE_VOICES,
   getGeminiVoiceForRole,
 } from "../tts-cloud";
@@ -117,7 +116,7 @@ describe("getGeminiVoiceForRole — no female voices anywhere", () => {
     }
   });
 
-  it("returns a male voice for every Voxtral role-group alias", () => {
+  it("returns a male voice for every role-group alias", () => {
     const aliases = [
       "W.M.", "W. M.", "ALL", "All", "SW/WM", "WM/Chaplain",
       "S.W.", "S. W.",
@@ -143,27 +142,5 @@ describe("getGeminiVoiceForRole — no female voices anywhere", () => {
       const voice = getGeminiVoiceForRole(role);
       expect(FEMALE_GEMINI_VOICES.has(voice), `unmapped role "${role}" resolved to female voice ${voice}`).toBe(false);
     }
-  });
-});
-
-describe("VOXTRAL_ROLE_OPTIONS", () => {
-  it("has an empty-value auto option first", () => {
-    expect(VOXTRAL_ROLE_OPTIONS[0].value).toBe("");
-    expect(VOXTRAL_ROLE_OPTIONS[0].label).toContain("Auto");
-  });
-
-  it("has 13 options total (auto + 12 roles)", () => {
-    expect(VOXTRAL_ROLE_OPTIONS.length).toBe(13);
-  });
-
-  it("includes all major officer roles", () => {
-    const values = VOXTRAL_ROLE_OPTIONS.map((o) => o.value);
-    expect(values).toContain("WM");
-    expect(values).toContain("SW");
-    expect(values).toContain("JW");
-    expect(values).toContain("SD");
-    expect(values).toContain("JD");
-    expect(values).toContain("Sec");
-    expect(values).toContain("Chap");
   });
 });

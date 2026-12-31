@@ -97,21 +97,6 @@ async function main() {
     }
   }
 
-  // ElevenLabs
-  if (engines.elevenlabs) {
-    const voices = [
-      { id: "pNInz6obpgDQGcFmaJgB", name: "Adam" },
-      { id: "nPczCjzI2devNBz1zQrb", name: "Brian" },
-      { id: "JBFqnCBsd6RMkjVDRZzb", name: "George" },
-    ];
-    for (const v of voices) {
-      process.stdout.write(`  ElevenLabs ${v.name}...`);
-      const r = await benchmarkEndpoint("elevenlabs", v.name, `${BASE_URL}/api/tts/elevenlabs`, { text: TEST_TEXT, voiceId: v.id });
-      results.push(r);
-      console.log(r.error ? ` ERROR: ${r.error}` : ` ${r.ttfbMs}ms TTFB, ${r.totalMs}ms total, ${(r.sizeBytes / 1024).toFixed(1)}KB`);
-    }
-  }
-
   // Google Cloud TTS
   if (engines.google) {
     const voices = [
@@ -123,27 +108,6 @@ async function main() {
       const r = await benchmarkEndpoint("google", v.label, `${BASE_URL}/api/tts/google`, { text: TEST_TEXT, voice: v.name });
       results.push(r);
       console.log(r.error ? ` ERROR: ${r.error}` : ` ${r.ttfbMs}ms TTFB, ${r.totalMs}ms total, ${(r.sizeBytes / 1024).toFixed(1)}KB`);
-    }
-  }
-
-  // Voxtral (free tier — needs ref_audio from a Deepgram sample)
-  if (engines.voxtral) {
-    process.stdout.write(`  Voxtral (fetching ref_audio)...`);
-    try {
-      const cloneResp = await fetch(`${BASE_URL}/api/tts/voxtral/clone-aura`, { method: "POST" });
-      const cloneData = await cloneResp.json() as { voices: Array<{ name: string; audioBase64: string; status: string }> };
-      const sample = cloneData.voices?.find((v: { status: string }) => v.status === "ok");
-      if (sample) {
-        console.log(` got ${sample.name}`);
-        process.stdout.write(`  Voxtral ${sample.name} (ref_audio)...`);
-        const r = await benchmarkEndpoint("voxtral", sample.name, `${BASE_URL}/api/tts/voxtral`, { text: TEST_TEXT, refAudio: sample.audioBase64 });
-        results.push(r);
-        console.log(r.error ? ` ERROR: ${r.error}` : ` ${r.ttfbMs}ms TTFB, ${r.totalMs}ms total, ${(r.sizeBytes / 1024).toFixed(1)}KB`);
-      } else {
-        console.log(` no samples available`);
-      }
-    } catch (err) {
-      console.log(` ERROR: ${err instanceof Error ? err.message : err}`);
     }
   }
 

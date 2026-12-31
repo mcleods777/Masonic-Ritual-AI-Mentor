@@ -31,7 +31,6 @@ if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
 // Module-level mocks so the integration smoke test below doesn't hit real APIs
 vi.mock("@/lib/tts-cloud", () => ({
   preloadGeminiRitual: () => ({ abort: vi.fn(), done: Promise.resolve() }),
-  VOXTRAL_ROLE_OPTIONS: [],
 }));
 
 vi.mock("@/lib/text-to-speech", () => ({

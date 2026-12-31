@@ -29,7 +29,6 @@ vi.mock("@/lib/tts-cloud", async () => {
       preloadMock(...args);
       return { abort: abortMock, done: Promise.resolve() };
     },
-    VOXTRAL_ROLE_OPTIONS: [],
   };
 });
 
@@ -78,6 +77,15 @@ describe("ListenMode silent preload", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it("never preloads uncached text in the private on-demand preview", () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_GEMINI", "1");
+    try {
+      render(<ListenMode sections={[makeSection({ text: "Green field" })]} />);
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(preloadMock).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("only preloads lines where section.audio is undefined", () => {

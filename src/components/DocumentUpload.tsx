@@ -3,7 +3,7 @@
 import { useState, useCallback, useRef } from "react";
 import { unzip } from "fflate";
 import { decryptMRAM, isMRAMFile, MRAMExpiredError } from "@/lib/mram-format";
-import { saveMRAMDocument } from "@/lib/storage";
+import { saveMRAMDocuments } from "@/lib/storage";
 
 // iOS Files lets users pick a .zip directly instead of navigating into it.
 // If the upload looks like a zip (PK header), unzip in-browser and pull the
@@ -62,6 +62,7 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
 
   const fileDataRef = useRef<ArrayBuffer[] | null>(null);
   const passphraseInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const processFile = useCallback(
     async (file: File) => {
@@ -143,22 +144,22 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
     const isBatch = total > 1;
 
     try {
-      const saved: { docId: string; title: string; sectionCount: number }[] = [];
+      const decrypted = [];
 
       for (let i = 0; i < total; i++) {
         const label = isBatch ? `(${i + 1} of ${total}) ` : "";
         setProgress(`${label}Decrypting ritual file...`);
-
         const mramDoc = await decryptMRAM(buffers[i], passphrase);
-
-        setProgress(
-          `${label}Found ${mramDoc.lines.length} lines. Encrypting and saving...`
-        );
-
-        const docId = await saveMRAMDocument(mramDoc);
-        const title = `${mramDoc.metadata.degree} - ${mramDoc.metadata.ceremony}`;
-        saved.push({ docId, title, sectionCount: mramDoc.lines.length });
+        decrypted.push(mramDoc);
       }
+
+      setProgress(isBatch ? `Found ${total} rituals. Encrypting and saving...` : "Encrypting and saving...");
+      const ids = await saveMRAMDocuments(decrypted);
+      const saved = decrypted.map((mramDoc, i) => ({
+        docId: ids[i],
+        title: `${mramDoc.metadata.degree} - ${mramDoc.metadata.ceremony}`,
+        sectionCount: mramDoc.lines.length,
+      }));
 
       setProgress(null);
       setPassphrase("");
@@ -313,11 +314,13 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
         }
       }}
     >
+      {/* iOS may disable unknown extensions. Validate the bytes in processFile instead. */}
       <input
+        ref={fileInputRef}
         id="file-input"
         type="file"
         className="hidden"
-        onClick={(event) => event.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
         onChange={handleFileInput}
       />
 
@@ -350,18 +353,21 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
             <p className="text-sm text-zinc-500 mt-1">
               Choose a .mram file or a ZIP containing one or more .mram files.
             </p>
-            <p className="text-sm text-zinc-300 mt-2">
+            <p className="text-sm text-slate-300 mt-2">
               iPhone or iPad: Tap Share → Save to Files on the attachment. Then tap Choose file below and browse to the saved file. No need to unzip it.
             </p>
-            <button type="button" className="mt-3 rounded-lg bg-amber-400 px-5 py-3 font-semibold text-zinc-950">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                fileInputRef.current?.click();
+              }}
+              className="lodge-action mt-3 px-4 py-2 bg-zinc-800 hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900 text-zinc-200 rounded-lg font-medium"
+            >
               Choose file
             </button>
-            <p className="sr-only">
-              The file picker allows all file types because iOS may not recognize .mram files.
-            </p>
             <p className="text-xs text-zinc-600 mt-2">
-              Your ritual file is decrypted and re-encrypted entirely on your device.
-              It never leaves your browser.
+              Files are encrypted here. Cloud speech features can send text or audio to a provider.
             </p>
           </div>
         </div>

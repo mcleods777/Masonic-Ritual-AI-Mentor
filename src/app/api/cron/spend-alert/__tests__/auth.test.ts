@@ -19,6 +19,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET } from "../route";
 import { __resetSpendTallyForTests } from "@/lib/spend-tally";
+import { middleware } from "@/middleware";
 
 const CRON_SECRET = "test-cron-secret-xxxxxxxxxxxxxxxx";
 
@@ -70,6 +71,41 @@ describe("GET /api/cron/spend-alert — auth gate", () => {
     const req = makeRequest("Bearer wrong-secret");
     const res = await GET(req);
     expect(res.status).toBe(401);
+  });
+
+  it("returns 401 when CRON_SECRET is absent, even if Authorization is Bearer undefined", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    delete process.env.CRON_SECRET;
+    const res = await GET(makeRequest("Bearer undefined"));
+    expect(res.status).toBe(401);
+  });
+
+  it("returns 401 when CRON_SECRET is empty, even if Authorization is Bearer", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    process.env.CRON_SECRET = "";
+    const res = await GET(makeRequest("Bearer "));
+    expect(res.status).toBe(401);
+  });
+
+  it("bypasses browser auth gates for the cron path before the route validates its bearer", async () => {
+    const originalJwtSecret = process.env.JWT_SECRET;
+    const originalClientSecret = process.env.RITUAL_CLIENT_SECRET;
+    process.env.JWT_SECRET = CRON_SECRET;
+    process.env.RITUAL_CLIENT_SECRET = "browser-client-secret";
+    try {
+      const request = makeRequest();
+      const middlewareResponse = await middleware(request);
+      expect(middlewareResponse?.status ?? 200).not.toBe(401);
+      expect(middlewareResponse?.status ?? 200).not.toBe(307);
+      const routeResponse = await GET(request);
+      expect(routeResponse.status).toBe(401);
+    } finally {
+      if (originalJwtSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = originalJwtSecret;
+      if (originalClientSecret === undefined)
+        delete process.env.RITUAL_CLIENT_SECRET;
+      else process.env.RITUAL_CLIENT_SECRET = originalClientSecret;
+    }
   });
 
   it("returns 200 + {success:true, sent:false} when bearer is correct and thresholds not crossed", async () => {

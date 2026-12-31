@@ -89,6 +89,8 @@ describe("POST /api/transcribe (SAFETY-03 guard + audit)", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { transcript: string };
     expect(body.transcript).toBe("so mote it be");
+    const sent = fetchSpy.mock.calls[0][1] as RequestInit;
+    expect((sent.body as FormData).get("prompt")).toMatch(/\bvouchsafe\b/i);
 
     const auditCalls = logSpy.mock.calls.filter((c: unknown[]) => c[0] === "[AUDIT]");
     expect(auditCalls.length).toBe(1);

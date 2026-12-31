@@ -1,5 +1,5 @@
 /**
- * Cloud TTS engines — ElevenLabs, Google Cloud, Deepgram Aura-2, Kokoro, and Voxtral.
+ * Standard speech playback and Gemini audio caching.
  *
  * Each engine calls its corresponding Next.js API route (which holds
  * the secret API key) and plays back the returned audio via an
@@ -121,154 +121,6 @@ export function stopCloudAudio(): void {
 /** Whether cloud audio is currently playing. */
 export function isCloudAudioPlaying(): boolean {
   return currentAudio !== null && !currentAudio.paused;
-}
-
-// ============================================================
-// ElevenLabs
-// ============================================================
-
-/**
- * ElevenLabs voice IDs for Masonic officer roles.
- * Uses the publicly-available premade voices so every account has them.
- */
-const ELEVENLABS_ROLE_VOICES: Record<string, string> = {
-  // Voices verified available on the account (all male):
-  // Adam   (pNInz6obpgDQGcFmaJgB) — Dominant, Firm
-  // Brian  (nPczCjzI2devNBz1zQrb) — Deep, Resonant, Comforting
-  // George (JBFqnCBsd6RMkjVDRZzb) — Warm, British Storyteller
-  // Eric   (cjVigY5qzO86Huf0OWal) — Smooth, Trustworthy
-  // Chris  (iP95p4xoKVk53GoZ742B) — Charming, Down-to-Earth
-  // Bill   (pqHfZKP75CvOlQylNhV4) — Wise, Mature
-  // Charlie(IKne3meq5aSn9XLyUdCD) — Deep, Confident
-  // Daniel (onwK4e9ZLuTAKqWW03F9) — Steady Broadcaster
-  // Roger  (CwhRBWXzGAHq8TQ4Fs17) — Laid-Back, Resonant
-  // Liam   (TX3LPaxmHKxFdv7VOQHJ) — Energetic
-  // Harry  (SOYHLrjzK2X1ezoPC6cr) — Fierce Warrior
-  // Callum (N2lVS1w4EtoT3dr4eOWO) — Husky
-  // Will   (bIHbv24MWmeRgasZH58o) — Relaxed Optimist
-
-  // Principal officers
-  WM:       "pNInz6obpgDQGcFmaJgB", // Adam — dominant, firm
-  "W.M.":   "pNInz6obpgDQGcFmaJgB",
-  "W. M.":  "pNInz6obpgDQGcFmaJgB",
-  SW:       "nPczCjzI2devNBz1zQrb", // Brian — deep, resonant
-  "S.W.":   "nPczCjzI2devNBz1zQrb",
-  "S. W.":  "nPczCjzI2devNBz1zQrb",
-  JW:       "JBFqnCBsd6RMkjVDRZzb", // George — warm, British
-  "J.W.":   "JBFqnCBsd6RMkjVDRZzb",
-  "J. W.":  "JBFqnCBsd6RMkjVDRZzb",
-  // Deacons
-  SD:       "cjVigY5qzO86Huf0OWal", // Eric — smooth, trustworthy
-  "S.D.":   "cjVigY5qzO86Huf0OWal",
-  "S. D.":  "cjVigY5qzO86Huf0OWal",
-  JD:       "iP95p4xoKVk53GoZ742B", // Chris — charming
-  "J.D.":   "iP95p4xoKVk53GoZ742B",
-  "J. D.":  "iP95p4xoKVk53GoZ742B",
-  "S(orJ)D":"cjVigY5qzO86Huf0OWal",
-  "S/J D":  "cjVigY5qzO86Huf0OWal",
-  // Other officers
-  "S/Sec":  "pqHfZKP75CvOlQylNhV4", // Bill — wise, mature
-  Sec:      "pqHfZKP75CvOlQylNhV4",
-  "Sec.":   "pqHfZKP75CvOlQylNhV4",
-  S:        "pqHfZKP75CvOlQylNhV4",
-  Tr:       "IKne3meq5aSn9XLyUdCD", // Charlie — deep, confident
-  Treas:    "IKne3meq5aSn9XLyUdCD",
-  "Treas.": "IKne3meq5aSn9XLyUdCD",
-  Ch:       "onwK4e9ZLuTAKqWW03F9", // Daniel — steady broadcaster
-  Chap:     "onwK4e9ZLuTAKqWW03F9",
-  "Chap.":  "onwK4e9ZLuTAKqWW03F9",
-  Marshal:  "TX3LPaxmHKxFdv7VOQHJ", // Liam — energetic
-  T:        "CwhRBWXzGAHq8TQ4Fs17", // Roger — laid-back, resonant
-  Tyler:    "CwhRBWXzGAHq8TQ4Fs17",
-  Candidate:"N2lVS1w4EtoT3dr4eOWO", // Callum — husky
-  ALL:      "pNInz6obpgDQGcFmaJgB", // Adam (WM leads unison)
-  All:      "pNInz6obpgDQGcFmaJgB",
-  BR:       "N2lVS1w4EtoT3dr4eOWO", // Callum
-  Bro:      "N2lVS1w4EtoT3dr4eOWO",
-  "Bro.":   "N2lVS1w4EtoT3dr4eOWO",
-  "SW/WM":  "pNInz6obpgDQGcFmaJgB", // Adam
-  // Additional role aliases
-  Trs:      "IKne3meq5aSn9XLyUdCD", // Charlie
-  "WM/Chaplain":"onwK4e9ZLuTAKqWW03F9", // Daniel
-  Voucher:  "bIHbv24MWmeRgasZH58o", // Will — relaxed
-  Vchr:     "bIHbv24MWmeRgasZH58o",
-  Narrator: "SOYHLrjzK2X1ezoPC6cr", // Harry — commanding narrator
-  PRAYER:   "onwK4e9ZLuTAKqWW03F9", // Daniel
-  Prayer:   "onwK4e9ZLuTAKqWW03F9",
-};
-
-const ELEVENLABS_DEFAULT_VOICE = "pNInz6obpgDQGcFmaJgB"; // Adam
-
-export function getElevenLabsVoiceForRole(role: string): string {
-  return ELEVENLABS_ROLE_VOICES[role] || ELEVENLABS_DEFAULT_VOICE;
-}
-
-/** Speak text using ElevenLabs (with retry for transient errors). */
-export async function speakElevenLabs(
-  text: string,
-  voiceId?: string
-): Promise<void> {
-  const MAX_RETRIES = 2;
-  const RETRY_DELAYS = [500, 1500]; // ms backoff between retries
-  const signal = getTTSAbortSignal();
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    // Re-throw abort errors immediately — don't retry intentional cancellations
-    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-
-    let resp: Response;
-    try {
-      resp = await fetchApi("/api/tts/elevenlabs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text,
-          voiceId: voiceId || ELEVENLABS_DEFAULT_VOICE,
-        }),
-        signal,
-      });
-    } catch (fetchErr) {
-      // Abort errors should not be retried
-      if (fetchErr instanceof DOMException && fetchErr.name === "AbortError") {
-        throw fetchErr;
-      }
-      // Network error — retry if we can
-      if (attempt < MAX_RETRIES) {
-        console.warn(
-          `ElevenLabs TTS network error, retrying in ${RETRY_DELAYS[attempt]}ms (attempt ${attempt + 1}/${MAX_RETRIES})...`
-        );
-        await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
-        continue;
-      }
-      throw fetchErr;
-    }
-
-    if (resp.ok) {
-      await playAudioBlob(await resp.blob());
-      return;
-    }
-
-    // Retry on transient errors (429 rate limit, 500/503 server errors)
-    const isRetryable = resp.status === 429 || resp.status >= 500;
-    if (isRetryable && attempt < MAX_RETRIES) {
-      console.warn(
-        `ElevenLabs TTS returned ${resp.status}, retrying in ${RETRY_DELAYS[attempt]}ms (attempt ${attempt + 1}/${MAX_RETRIES})...`
-      );
-      await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
-      continue;
-    }
-
-    const err = await resp.json().catch(() => ({ error: resp.statusText }));
-    throw new Error((err as { error?: string }).error || "ElevenLabs TTS failed");
-  }
-}
-
-/** Speak text as a Masonic officer role using ElevenLabs. */
-export async function speakElevenLabsAsRole(
-  text: string,
-  role: string
-): Promise<void> {
-  return speakElevenLabs(text, getElevenLabsVoiceForRole(role));
 }
 
 // ============================================================
@@ -680,68 +532,7 @@ export async function speakKokoroAsRole(
   return speakKokoro(text, profile.voice, profile.speed);
 }
 
-// ============================================================
-// Voxtral (Mistral)
-// ============================================================
-
-/**
- * Voxtral voice management with local voice storage.
- *
- * Voice recordings are stored in the browser's IndexedDB (see voice-storage.ts)
- * and sent as ref_audio with each TTS request for zero-shot voice cloning.
- * This works on Mistral's free tier — no paid plan needed.
- *
- * Local voices are loaded once per session and distributed across Masonic
- * officer role groups round-robin style.
- */
-
-import { listVoices, type LocalVoice } from "./voice-storage";
-import { ensureDefaultVoices } from "./default-voices";
-
-/** Cached local voice profiles — loaded once per session from IndexedDB. */
-let localVoicesCache: LocalVoice[] | null = null;
-let localVoicesFetchPromise: Promise<LocalVoice[]> | null = null;
-let defaultsEnsured = false;
-
-/** Load and cache local voices from IndexedDB. Ensures the 15 default Voxtral
- *  voices are present in IndexedDB on first read so the Voxtral fallback
- *  always has something to play. Defaults ship UNASSIGNED — they sit in the
- *  pool for round-robin selection until the user assigns one to a role. */
-async function getLocalVoices(): Promise<LocalVoice[]> {
-  if (localVoicesCache) return localVoicesCache;
-  if (localVoicesFetchPromise) return localVoicesFetchPromise;
-
-  localVoicesFetchPromise = (async () => {
-    try {
-      if (!defaultsEnsured) {
-        await ensureDefaultVoices();
-        defaultsEnsured = true;
-      }
-      const voices = await listVoices();
-      localVoicesCache = voices;
-      return voices;
-    } catch {
-      localVoicesCache = [];
-      return [];
-    } finally {
-      localVoicesFetchPromise = null;
-    }
-  })();
-
-  return localVoicesFetchPromise;
-}
-
-/** Clear the local voices cache (call after recording a new voice or changing roles). */
-export function clearVoxtralVoicesCache(): void {
-  localVoicesCache = null;
-  localVoicesFetchPromise = null;
-}
-
-/**
- * Role groupings for voice assignment. Roles in the same group share a voice.
- * Groups are ordered by priority — earlier groups get voice assignment first.
- */
-const VOXTRAL_ROLE_GROUPS: string[][] = [
+const ROLE_GROUPS: string[][] = [
   // Group 0: Worshipful Master
   ["WM", "W.M.", "W. M.", "ALL", "All", "SW/WM", "WM/Chaplain"],
   // Group 1: Senior Warden
@@ -768,265 +559,12 @@ const VOXTRAL_ROLE_GROUPS: string[][] = [
   ["Narrator"],
 ];
 
-/** Map a role to a group index (0-9). Returns -1 if not found. */
+/** Map a role to a group index (0-11). Returns -1 if not found. */
 export function roleToGroup(role: string): number {
-  for (let i = 0; i < VOXTRAL_ROLE_GROUPS.length; i++) {
-    if (VOXTRAL_ROLE_GROUPS[i].includes(role)) return i;
+  for (let i = 0; i < ROLE_GROUPS.length; i++) {
+    if (ROLE_GROUPS[i].includes(role)) return i;
   }
   return -1;
-}
-
-// Note: per-role audio caching was removed because the stale cache caused
-// voice role assignments to be silently ignored. The overhead of checking
-// voices.filter() per TTS call is negligible vs the ~1s API call itself.
-
-/** Human-readable role labels for the voice assignment UI. */
-export const VOXTRAL_ROLE_OPTIONS = [
-  { value: "", label: "Auto (round-robin)" },
-  { value: "WM", label: "Worshipful Master" },
-  { value: "SW", label: "Senior Warden" },
-  { value: "JW", label: "Junior Warden" },
-  { value: "SD", label: "Senior Deacon" },
-  { value: "JD", label: "Junior Deacon" },
-  { value: "Sec", label: "Secretary" },
-  { value: "Chap", label: "Chaplain" },
-  { value: "Treas", label: "Treasurer" },
-  { value: "Marshal", label: "Marshal / Tyler" },
-  { value: "Steward", label: "Steward" },
-  { value: "Candidate", label: "Candidate / Brother" },
-  { value: "Narrator", label: "Narrator" },
-];
-
-/**
- * Get the ref_audio base64 string for a Masonic role.
- * First checks for voices with explicit role assignments, then falls back
- * to round-robin distribution of unassigned voices.
- * Caches per-group to avoid redundant IndexedDB reads.
- */
-async function getRefAudioForRole(role: string): Promise<string | undefined> {
-  const voice = await getAssignedVoiceForRole(role);
-  return voice?.audioBase64;
-}
-
-/**
- * Same resolution logic as getRefAudioForRole but returns the full voice
- * record (including the stable `id`) so callers can thread it into the
- * TTS cache key. Returns undefined when no voices exist at all.
- *
- * The id is essential for caching — hashing the ~100KB base64 audio blob
- * per TTS call would be slow, and the voice id is a permanent handle
- * that survives across sessions.
- */
-export async function getAssignedVoiceForRole(
-  role: string,
-): Promise<LocalVoice | undefined> {
-  const group = roleToGroup(role);
-  const groupKey = group >= 0 ? group : 0;
-
-  const voices = await getLocalVoices();
-  if (voices.length === 0) return undefined;
-
-  // Check for a voice explicitly assigned to this role group. Every voice
-  // in storage is now user-recorded (default voices were removed) so the
-  // first match wins.
-  const rolesInGroup = group >= 0 ? VOXTRAL_ROLE_GROUPS[group] : [];
-  const assigned = voices.find(
-    (v) => v.role && rolesInGroup.includes(v.role),
-  );
-
-  if (assigned) return assigned;
-
-  // Fallback: round-robin from unassigned voices (or all if none unassigned)
-  const unassigned = voices.filter((v) => !v.role);
-  const pool = unassigned.length > 0 ? unassigned : voices;
-  const idx = groupKey % pool.length;
-  return pool[idx];
-}
-
-/** Check if any local voices exist (for pre-flight UI checks). */
-export async function hasLocalVoices(): Promise<boolean> {
-  const voices = await getLocalVoices();
-  return voices.length > 0;
-}
-
-/**
- * Resolve a user-recorded Voxtral voice for a role, if one exists.
- * Returns the ref_audio base64 for the assigned clone, or undefined
- * otherwise. Used by speakAsRole() to let a Brother's own recording
- * override the current engine (e.g. Gemini) on a per-role basis.
- *
- * The legacy default-voice exclusion (createdAt > 0) is gone because the
- * default-voice system was removed. Every voice in storage is now a
- * deliberate user recording, so any role assignment is treated as an
- * explicit "play my clone here" signal regardless of the active engine.
- */
-export async function getUserRecordedRefAudioForRole(
-  role: string
-): Promise<string | undefined> {
-  const group = roleToGroup(role);
-  if (group < 0) return undefined;
-  const rolesInGroup = VOXTRAL_ROLE_GROUPS[group];
-  const voices = await getLocalVoices();
-  const match = voices.find(
-    (v) => v.role && rolesInGroup.includes(v.role)
-  );
-  return match?.audioBase64;
-}
-
-/**
- * Synchronous-style probe: does any user-recorded voice claim this role?
- * Used by the preload panel to skip lines that would be overridden to
- * Voxtral (no point burning Gemini API credits on audio we'll never play).
- */
-export async function hasUserRecordedVoiceForRole(
-  role: string
-): Promise<boolean> {
-  return (await getUserRecordedRefAudioForRole(role)) !== undefined;
-}
-
-/**
- * Build the cache key for a Voxtral rendering. The discriminator is the
- * voice's stable `id` (assigned at record/import time by voice-storage),
- * NOT the refAudio base64 itself — hashing ~100KB base64 per call would
- * be slow, and the voice id is a permanent handle for the clone config.
- *
- * KEY_VERSION is namespaced separately from geminiCacheKey so the two
- * key spaces never collide and bumping one doesn't invalidate the other.
- */
-async function voxtralCacheKey(
-  text: string,
-  voiceId: string,
-): Promise<string> {
-  const KEY_VERSION = "voxtral-v1";
-  const material = `${KEY_VERSION}\x00${text}\x00${voiceId}`;
-  const bytes = new TextEncoder().encode(material);
-  const hash = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(hash))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-/**
- * Speak text using Voxtral TTS (with retry for transient errors).
- *
- * When `voiceId` is provided, the rendering goes through the IndexedDB
- * audio cache — cache hits play instantly without hitting the API, cache
- * misses call the API and write the result back to cache. When voiceId
- * is absent (feedback/correction speech that picks any available voice),
- * the cache is bypassed entirely — those calls aren't stable enough to
- * cache against.
- */
-export async function speakVoxtral(
-  text: string,
-  refAudio?: string,
-  voiceId?: string,
-): Promise<void> {
-  // Cache lookup: only when we have a stable voiceId. The cache key
-  // hashes (text, voiceId) so any change to the underlying voice record
-  // (user re-records, replaces) surfaces as a new id and a fresh miss.
-  if (voiceId) {
-    const cacheKey = await voxtralCacheKey(text, voiceId);
-    const hit = await getCachedAudio(cacheKey);
-    if (hit) {
-      await playAudioBlob(base64ToBlob(hit.audioBase64, hit.mimeType));
-      return;
-    }
-  }
-
-  // If no refAudio provided (e.g. feedback/correction speech), use the
-  // first available local voice so the request doesn't fail silently.
-  if (!refAudio) {
-    const voices = await getLocalVoices();
-    if (voices.length > 0) {
-      refAudio = voices[0].audioBase64;
-    }
-  }
-
-  const MAX_RETRIES = 2;
-  const RETRY_DELAYS = [500, 1500];
-  const signal = getTTSAbortSignal();
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-
-    let resp: Response;
-    try {
-      resp = await fetchApi("/api/tts/voxtral", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text,
-          ...(refAudio ? { refAudio } : {}),
-        }),
-        signal,
-      });
-    } catch (fetchErr) {
-      if (fetchErr instanceof DOMException && fetchErr.name === "AbortError") {
-        throw fetchErr;
-      }
-      if (attempt < MAX_RETRIES) {
-        console.warn(
-          `Voxtral TTS network error, retrying in ${RETRY_DELAYS[attempt]}ms (attempt ${attempt + 1}/${MAX_RETRIES})...`
-        );
-        await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
-        continue;
-      }
-      throw fetchErr;
-    }
-
-    if (resp.ok) {
-      const blob = await resp.blob();
-
-      // Fire-and-forget cache write (only when we had a voiceId). Playback
-      // doesn't wait on the write — the audio starts immediately, and
-      // subsequent calls for the same (text, voiceId) will hit cache.
-      if (voiceId) {
-        void (async () => {
-          try {
-            const cacheKey = await voxtralCacheKey(text, voiceId);
-            const audioBase64 = await blobToBase64(blob);
-            await putCachedAudio({
-              key: cacheKey,
-              mimeType: blob.type || "audio/wav",
-              audioBase64,
-              createdAt: Date.now(),
-            });
-          } catch {
-            // Silent — cache is optimization, audio already played.
-          }
-        })();
-      }
-
-      await playAudioBlob(blob);
-      return;
-    }
-
-    const isRetryable = resp.status === 429 || resp.status >= 500;
-    if (isRetryable && attempt < MAX_RETRIES) {
-      console.warn(
-        `Voxtral TTS returned ${resp.status}, retrying in ${RETRY_DELAYS[attempt]}ms (attempt ${attempt + 1}/${MAX_RETRIES})...`
-      );
-      await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
-      continue;
-    }
-
-    const err = await resp.json().catch(() => ({ error: resp.statusText }));
-    throw new Error((err as { error?: string }).error || "Voxtral TTS failed");
-  }
-}
-
-/**
- * Speak text as a Masonic officer role using Voxtral TTS. Threads the
- * assigned voice's stable id through to speakVoxtral so cache reads and
- * writes fire for rehearsal-mode playback.
- */
-export async function speakVoxtralAsRole(
-  text: string,
-  role: string
-): Promise<void> {
-  const voice = await getAssignedVoiceForRole(role);
-  const refAudio = voice?.audioBase64;
-  return speakVoxtral(text, refAudio, voice?.id);
 }
 
 // ============================================================
@@ -1034,12 +572,9 @@ export async function speakVoxtralAsRole(
 // ============================================================
 
 import {
-  AUDIO_CACHE_STORE as _AUDIO_CACHE_STORE_UNUSED, // keep import hint
   getCachedAudio,
   putCachedAudio,
-} from "./voice-storage";
-// unused re-export suppression — store name stays in voice-storage public API
-void _AUDIO_CACHE_STORE_UNUSED;
+} from "./audio-cache";
 
 /**
  * Default Masonic-role → Gemini-voice mapping. All male voices (Masonry
@@ -1085,9 +620,9 @@ export function getGeminiVoiceForRole(role: string): string {
   if (GEMINI_ROLE_VOICES[role]) return GEMINI_ROLE_VOICES[role];
   const group = roleToGroup(role);
   if (group >= 0) {
-    // Roles-to-group order must stay in sync with VOXTRAL_ROLE_GROUPS.
+    // Roles-to-group order must stay in sync with ROLE_GROUPS.
     // Mirror of GEMINI_ROLE_VOICES by group index. All male voices.
-    // Groups 0-11 correspond to VOXTRAL_ROLE_GROUPS ordering.
+    // Groups 0-11 correspond to ROLE_GROUPS ordering.
     const groupDefaults = [
       "Alnilam", "Charon", "Enceladus", "Algenib", "Orus",
       "Iapetus", "Achird", "Schedar", "Fenrir",
@@ -1186,14 +721,11 @@ async function blobToBase64(blob: Blob): Promise<string> {
  *
  * Per eng-review decisions:
  *   - 1A: Client-side IndexedDB cache (getCachedAudio / putCachedAudio)
- *   - 2A + 13A: Caller is responsible for Voxtral fallback + error banner UX
- *     on style-tagged lines. This function throws on failure; RehearsalMode
- *     catches and decides.
  *   - 3A: Server concatenates [style] text. Client sends separate params.
  */
 export async function speakGemini(
   text: string,
-  options: { style?: string; voice?: string; embeddedAudio?: string; role?: string } = {}
+  options: { style?: string; voice?: string; embeddedAudio?: string; role?: string; report?: (source: string) => void } = {}
 ): Promise<void> {
   const voice = options.voice ?? "Kore";
 
@@ -1205,6 +737,7 @@ export async function speakGemini(
   // we're speaking now (see speakGeminiAsRole voice-cast match check).
   if (options.embeddedAudio) {
     await playAudioBlob(base64ToBlob(options.embeddedAudio, "audio/ogg"));
+    options.report?.("File audio");
     return;
   }
 
@@ -1214,6 +747,7 @@ export async function speakGemini(
   const hit = await getCachedAudio(cacheKey);
   if (hit) {
     await playAudioBlob(base64ToBlob(hit.audioBase64, hit.mimeType));
+    options.report?.("Cached Gemini");
     return;
   }
 
@@ -1232,9 +766,7 @@ export async function speakGemini(
     reason: "no-baked-audio",
   });
 
-  // Retry transient failures (429 rate-limit, 5xx). Mirrors the Voxtral
-  // route's retry policy. Prevents mid-ritual fallback when Gemini
-  // briefly throttles.
+  // Retry transient failures (429 rate-limit, 5xx).
   const MAX_RETRIES = 2;
   const RETRY_DELAYS = [500, 1500];
   let resp: Response | null = null;
@@ -1302,6 +834,7 @@ export async function speakGemini(
   })();
 
   await playAudioBlob(blob);
+  options.report?.("Live Gemini");
 }
 
 /** Speak text as a Masonic officer role using Gemini TTS with optional style. */
@@ -1310,8 +843,10 @@ export async function speakGeminiAsRole(
   role: string,
   style?: string,
   embeddedAudio?: string,
+  report?: (source: string) => void,
 ): Promise<void> {
   return speakGemini(text, {
+    report,
     voice: getGeminiVoiceForRole(role),
     style,
     embeddedAudio,
@@ -1372,9 +907,6 @@ export async function countCachedGeminiLines(
   let total = 0;
   for (const line of lines) {
     if (!line.role || !line.text.trim()) continue;
-    // Skip roles that will be played via a user-recorded Voxtral clone
-    // — Gemini audio for those roles is never used.
-    if (await hasUserRecordedVoiceForRole(line.role)) continue;
     total++;
     const voice = getGeminiVoiceForRole(line.role);
     const key = await geminiCacheKey(line.text, line.style, voice);
@@ -1436,114 +968,17 @@ export function preloadGeminiRitual(
 }
 
 // ============================================================
-// Voxtral prefetch — for custom voices assigned to roles
-// ============================================================
-
-/**
- * Prefetch and cache a single Voxtral rendering without playing it.
- * Mirrors prefetchGeminiLine: cache hit returns immediately, cache miss
- * fetches + caches. Errors are swallowed — prefetch is best-effort.
- */
-export async function prefetchVoxtralLine(
-  text: string,
-  voiceId: string,
-  refAudio: string,
-): Promise<"hit" | "fetched" | "error"> {
-  const cacheKey = await voxtralCacheKey(text, voiceId);
-
-  const hit = await getCachedAudio(cacheKey);
-  if (hit) return "hit";
-
-  try {
-    const resp = await fetchApi("/api/tts/voxtral", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, refAudio }),
-    });
-    if (!resp.ok) return "error";
-    const blob = await resp.blob();
-    const audioBase64 = await blobToBase64(blob);
-    await putCachedAudio({
-      key: cacheKey,
-      mimeType: blob.type || "audio/wav",
-      audioBase64,
-      createdAt: Date.now(),
-    });
-    return "fetched";
-  } catch {
-    return "error";
-  }
-}
-
-/**
- * Preload Voxtral audio for every line assigned to a given role, across
- * every loaded ritual. Lines are rendered in ceremony order (by
- * `line.order`) so the first lines the Brother will hear cache first —
- * eliminating the "rush path" where a user assigns a voice and
- * immediately starts rehearsing before prefetch completes.
- *
- * Serial with a small inter-request delay to respect Voxtral's per-IP
- * rate limits. A 150-line role takes roughly 2-4 minutes wall clock;
- * rehearsal normally reaches a specific role's first line well after
- * that window, so by the time the user gets there, cache is hot.
- *
- * Returns a controller mirroring preloadGeminiRitual. Callers can abort
- * if the user reassigns the role or leaves the Voices page.
- */
-export function preloadVoxtralForRole(
-  lines: { text: string; order: number }[],
-  voiceId: string,
-  refAudio: string,
-  onProgress?: (p: PrefetchProgress) => void,
-  delayMs: number = 300,
-): { abort: () => void; done: Promise<void> } {
-  let aborted = false;
-  const abort = () => {
-    aborted = true;
-  };
-
-  // Sort a copy so callers don't see side-effects on their input array.
-  // Ceremony order matters: render line 1 before line 50 so the rush
-  // path can only lose one line at worst (see README / BAKE-WORKFLOW).
-  const ordered = [...lines].sort((a, b) => a.order - b.order);
-  const total = ordered.length;
-
-  const done = (async () => {
-    for (let i = 0; i < total; i++) {
-      if (aborted) {
-        onProgress?.({ index: i, total, result: "skipped", aborted: true });
-        return;
-      }
-      const line = ordered[i];
-      if (!line.text.trim()) {
-        onProgress?.({ index: i, total, result: "skipped" });
-        continue;
-      }
-      const result = await prefetchVoxtralLine(line.text, voiceId, refAudio);
-      onProgress?.({ index: i, total, result });
-      if (result === "fetched" && i < total - 1) {
-        await new Promise((r) => setTimeout(r, delayMs));
-      }
-    }
-  })();
-
-  return { abort, done };
-}
-
-// ============================================================
 // Engine availability
 // ============================================================
 
 /** Check which cloud TTS engines are configured on the server. */
 export async function fetchEngineAvailability(): Promise<{
-  elevenlabs: boolean;
   google: boolean;
   deepgram: boolean;
   kokoro: boolean;
-  voxtral: boolean;
   gemini: boolean;
 }> {
-  const empty = { elevenlabs: false, google: false, deepgram: false, kokoro: false, voxtral: false, gemini: false };
+  const empty = { google: false, deepgram: false, kokoro: false, gemini: false };
   try {
     const resp = await fetchApi("/api/tts/engines");
     if (!resp.ok) return empty;

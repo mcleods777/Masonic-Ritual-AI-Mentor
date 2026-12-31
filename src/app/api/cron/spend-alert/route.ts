@@ -29,8 +29,12 @@ export const maxDuration = 30;
 
 export async function GET(request: NextRequest) {
   // 1. Auth (RESEARCH canonical pattern — exact-string compare).
+  const configuredSecret = process.env.CRON_SECRET;
   const authHeader = request.headers.get("authorization");
-  if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (
+    !configuredSecret ||
+    authHeader !== `Bearer ${configuredSecret}`
+  ) {
     console.error("[CRON] spend-alert: unauthorized invocation");
     return new Response("Unauthorized", { status: 401 });
   }

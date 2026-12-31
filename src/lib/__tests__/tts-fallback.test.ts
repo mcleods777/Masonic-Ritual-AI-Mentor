@@ -36,19 +36,17 @@ describe("TTS engine selection", () => {
   });
 
   it("persists engine selection to tts-engine-v2", () => {
-    setTTSEngine("voxtral");
-    expect(getTTSEngine()).toBe("voxtral");
-    expect(localStorage.getItem("tts-engine-v2")).toBe("voxtral");
+    setTTSEngine("deepgram");
+    expect(getTTSEngine()).toBe("deepgram");
+    expect(localStorage.getItem("tts-engine-v2")).toBe("deepgram");
   });
 
   it("round-trips all engine names", () => {
     const engines = [
       "browser",
-      "elevenlabs",
       "google-cloud",
       "deepgram",
       "kokoro",
-      "voxtral",
       "gemini",
     ] as const;
 
@@ -78,8 +76,8 @@ describe("TTS engine selection", () => {
     expect(store["tts-engine-v2"]).toBeUndefined();
   });
 
-  it("reads tts-engine-v2 on load if already set", async () => {
-    const store: Record<string, string> = { "tts-engine-v2": "voxtral" };
+  it.each(["voxtral", "elevenlabs"])("ignores retired engine %s", async (engine) => {
+    const store: Record<string, string> = { "tts-engine-v2": engine };
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => store[key] ?? null,
       setItem: (key: string, value: string) => { store[key] = value; },
@@ -88,6 +86,6 @@ describe("TTS engine selection", () => {
 
     vi.resetModules();
     const fresh = await import("../text-to-speech");
-    expect(fresh.getTTSEngine()).toBe("voxtral");
+    expect(fresh.getTTSEngine()).toBe("gemini");
   });
 });

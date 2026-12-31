@@ -112,7 +112,7 @@ export interface MRAMLine {
    * voice named by metadata.voiceCast[this.role] and the style above.
    *
    * When this field is present and the user is playing with the Gemini
-   * engine + no per-role Voxtral override, the client plays these bytes
+   * engine, the client plays these bytes
    * directly — zero API call, zero network roundtrip. When absent, the
    * existing /api/tts/gemini + IndexedDB cache path handles the line.
    *

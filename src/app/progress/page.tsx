@@ -4,13 +4,12 @@ import PerformanceTracker from "@/components/PerformanceTracker";
 
 export default function ProgressPage() {
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-zinc-100">Progress</h1>
-        <p className="text-zinc-500 mt-1">
-          Track your accuracy, streaks, and trouble spots across practice sessions.
-        </p>
-      </div>
+    <div className="lodge-room lodge-progress space-y-6">
+      <header className="lodge-title">
+        <span className="lodge-label">Practice journal</span>
+        <h1>Progress</h1>
+        <p>Review your accuracy, recent sessions and words to revisit.</p>
+      </header>
       <PerformanceTracker />
     </div>
   );

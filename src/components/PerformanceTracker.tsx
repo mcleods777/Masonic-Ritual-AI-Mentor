@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import {
   getPerformanceSummary,
+  getHistoryMigrationStatus,
   getAllSessions,
   clearPerformanceHistory,
   type PerformanceSummary,
@@ -16,40 +17,39 @@ export default function PerformanceTracker() {
   const [loading, setLoading] = useState(true);
   const [showConfirmClear, setShowConfirmClear] = useState(false);
 
-  const loadData = () => {
-    setLoading(true);
-    Promise.all([getPerformanceSummary(), getAllSessions()])
-      .then(([s, sess]) => {
-        setSummary(s);
-        setSessions(sess);
-      })
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  };
+  const [loadError, setLoadError] = useState(false);
+  const [legacyRetained, setLegacyRetained] = useState(false);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getPerformanceSummary(), getAllSessions()])
-      .then(([s, sess]) => {
+    Promise.all([getPerformanceSummary(), getAllSessions(), getHistoryMigrationStatus()])
+      .then(([s, sess, migration]) => {
         if (!cancelled) {
           setSummary(s);
           setSessions(sess);
+          setLegacyRetained(migration.legacyRetained);
         }
       })
-      .catch(console.error)
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+      .catch(() => { if (!cancelled) setLoadError(true); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [reload]);
+
+  const retryLoad = () => { setLoading(true); setLoadError(false); setReload((n) => n + 1); };
 
   const handleClearHistory = async () => {
-    await clearPerformanceHistory();
-    setShowConfirmClear(false);
-    loadData();
+    try {
+      await clearPerformanceHistory();
+      setShowConfirmClear(false);
+      retryLoad();
+    } catch { setLoadError(true); }
   };
+  const migrationNotice = legacyRetained ? (
+    <p role="status" className="rounded-lg border border-amber-500/40 p-4 text-sm text-amber-200">
+      Original unencrypted history is retained for recovery. Active progress is encrypted; clearing it does not erase the retained original. Cleanup requires separate approval.
+    </p>
+  ) : null;
 
   if (loading) {
     return (
@@ -59,19 +59,19 @@ export default function PerformanceTracker() {
     );
   }
 
+  if (loadError) {
+    return <div role="alert" className="p-6 text-center space-y-4">
+      <p>Unable to verify encrypted history. No original history has been deleted. Restore access to local storage and try again.</p>
+      <button onClick={retryLoad} className="px-4 py-2 rounded-lg bg-amber-600">Retry</button>
+    </div>;
+  }
+
   if (!summary || summary.totalSessions === 0) {
     return (
-      <div className="text-center py-16">
-        <div className="w-16 h-16 mx-auto rounded-full bg-zinc-800 flex items-center justify-center mb-4">
-          <svg className="w-8 h-8 text-zinc-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-          </svg>
-        </div>
-        <h2 className="text-xl font-semibold text-zinc-300">No Practice History Yet</h2>
-        <p className="text-zinc-500 mt-2 max-w-md mx-auto">
-          Complete a practice or rehearsal session to start tracking your progress.
-          Your scores, trends, and trouble spots will appear here.
-        </p>
+      <div className="lodge-journal">
+        {migrationNotice}
+        <h2>No Practice History Yet</h2>
+        <p>Finish a practice or rehearsal session to see your first results here.</p>
         <Link
           href="/practice"
           className="inline-block mt-6 px-6 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-medium transition-colors"
@@ -87,6 +87,7 @@ export default function PerformanceTracker() {
 
   return (
     <div className="space-y-6">
+      {migrationNotice}
       {/* Summary Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-zinc-900 rounded-xl border border-zinc-800 p-4 text-center">
@@ -182,7 +183,7 @@ export default function PerformanceTracker() {
             </h3>
             <div className="space-y-3">
               {summary.weakestSections.map((s) => (
-                <div key={s.sectionName} className="flex items-center justify-between">
+                <div key={JSON.stringify([s.documentId, s.degree, s.sectionName])} className="flex items-center justify-between">
                   <div>
                     <p className="text-zinc-200 text-sm font-medium">{s.sectionName}</p>
                     <p className="text-xs text-zinc-600">{s.degree} &middot; {s.attempts} attempts</p>
@@ -205,7 +206,7 @@ export default function PerformanceTracker() {
             </h3>
             <div className="space-y-3">
               {summary.strongestSections.map((s) => (
-                <div key={s.sectionName} className="flex items-center justify-between">
+                <div key={JSON.stringify([s.documentId, s.degree, s.sectionName])} className="flex items-center justify-between">
                   <div>
                     <p className="text-zinc-200 text-sm font-medium">{s.sectionName}</p>
                     <p className="text-xs text-zinc-600">{s.degree} &middot; {s.attempts} attempts</p>
@@ -263,12 +264,12 @@ export default function PerformanceTracker() {
       <div className="flex justify-end">
         {showConfirmClear ? (
           <div className="flex items-center gap-2">
-            <span className="text-xs text-zinc-500">Are you sure?</span>
+            <span className="text-xs text-zinc-500">Clear active history? Retained originals will remain.</span>
             <button
               onClick={handleClearHistory}
               className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white text-xs rounded transition-colors"
             >
-              Yes, Clear All
+              Yes, Clear Active History
             </button>
             <button
               onClick={() => setShowConfirmClear(false)}

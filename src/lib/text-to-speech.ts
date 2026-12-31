@@ -1,13 +1,8 @@
 /**
  * Text-to-speech — multi-engine support.
  *
- * Six engines:
- *   1. "browser"      — Web Speech Synthesis API (free, works offline)
- *   2. "elevenlabs"   — ElevenLabs cloud API (high-quality)
- *   3. "google-cloud" — Google Cloud TTS Neural2 (high-quality)
- *   4. "deepgram"     — Deepgram Aura-2 (fast, natural)
- *   5. "kokoro"       — Kokoro (self-hosted, free)
- *   6. "voxtral"      — Mistral Voxtral TTS (natural, multilingual)
+ * Supported engines:
+ * Browser, Google Cloud, Deepgram, Kokoro and Gemini.
  *
  * The public API (speak, speakAsRole, stopSpeaking, etc.) stays the same.
  * Components don't need to know which engine is active — they just call
@@ -15,28 +10,23 @@
  */
 
 import {
-  speakElevenLabs,
-  speakElevenLabsAsRole,
   speakGoogleCloud,
   speakGoogleCloudAsRole,
   speakDeepgram,
   speakDeepgramAsRole,
   speakKokoro,
   speakKokoroAsRole,
-  speakVoxtral,
-  speakVoxtralAsRole,
   speakGemini,
   speakGeminiAsRole,
   stopCloudAudio,
   isCloudAudioPlaying,
-  getUserRecordedRefAudioForRole,
 } from "./tts-cloud";
 
 // ============================================================
 // Engine selection
 // ============================================================
 
-export type TTSEngineName = "browser" | "elevenlabs" | "google-cloud" | "deepgram" | "kokoro" | "voxtral" | "gemini";
+export type TTSEngineName = "browser" | "google-cloud" | "deepgram" | "kokoro" | "gemini";
 
 // Key-bumped 2026-04-20: the old "tts-engine" key is left dormant on
 // returning users' disks (~15 bytes orphan data, accepted). Bumping the
@@ -52,11 +42,9 @@ if (typeof window !== "undefined") {
   const stored = localStorage.getItem(TTS_ENGINE_STORAGE_KEY);
   if (
     stored === "browser" ||
-    stored === "elevenlabs" ||
     stored === "google-cloud" ||
     stored === "deepgram" ||
     stored === "kokoro" ||
-    stored === "voxtral" ||
     stored === "gemini"
   ) {
     currentEngine = stored;
@@ -367,11 +355,9 @@ export async function speak(
 ): Promise<void> {
   const primary = () => {
     switch (currentEngine) {
-      case "elevenlabs": return speakElevenLabs(text);
       case "google-cloud": return speakGoogleCloud(text);
       case "deepgram": return speakDeepgram(text);
       case "kokoro": return speakKokoro(text);
-      case "voxtral": return speakVoxtral(text);
       case "gemini": return speakGemini(text);
       default: return speakBrowser(text, options);
     }
@@ -407,7 +393,7 @@ export async function speak(
 
 /**
  * Speak text as a specific officer role using the current engine.
- * Falls back through Voxtral → Google Cloud → Browser if the primary
+ * Falls back through Google Cloud → Browser if the primary
  * engine fails.
  *
  * The `style` param is an optional Gemini 3.1 Flash TTS audio tag
@@ -417,8 +403,7 @@ export async function speak(
  *
  * The `embeddedAudio` param is optional pre-rendered Opus audio baked
  * into the .mram at build time (v3+ files). When present AND the user
- * is playing with the Gemini engine (not overridden by a user-recorded
- * Voxtral clone), the client plays these bytes directly — zero API call.
+ * is playing with Gemini, the client plays these bytes directly.
  * When absent, the existing /api/tts/gemini + IndexedDB cache path
  * handles the line. Source: `section.audio`.
  */
@@ -428,37 +413,15 @@ export async function speakAsRole(
   voiceMap?: Map<string, RoleVoiceProfile>,
   style?: string,
   embeddedAudio?: string,
+  report?: (source: string) => void,
 ): Promise<void> {
-  // Per-role Voxtral override: if the Brother recorded their own voice
-  // and assigned it to this role, that clone plays regardless of the
-  // currently-active engine. Default shipped voices don't trigger this
-  // (see getUserRecordedRefAudioForRole for why).
-  if (currentEngine !== "voxtral") {
-    const userClone = await getUserRecordedRefAudioForRole(role);
-    if (userClone) {
-      try {
-        await speakVoxtral(text, userClone);
-        lastTTSError = null;
-        return;
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") throw err;
-        console.warn(
-          `Voxtral override for role ${role} failed, falling through to ${currentEngine}:`,
-          err,
-        );
-        // Fall through to the normal engine dispatch.
-      }
-    }
-  }
-
+  let source: string = currentEngine;
   const primary = () => {
     switch (currentEngine) {
-      case "elevenlabs": return speakElevenLabsAsRole(text, role);
       case "google-cloud": return speakGoogleCloudAsRole(text, role);
       case "deepgram": return speakDeepgramAsRole(text, role);
       case "kokoro": return speakKokoroAsRole(text, role);
-      case "voxtral": return speakVoxtralAsRole(text, role);
-      case "gemini": return speakGeminiAsRole(text, role, style, embeddedAudio);
+      case "gemini": return speakGeminiAsRole(text, role, style, embeddedAudio, label => { source = label; });
       default: {
         const profile = voiceMap?.get(role) || getVoiceForRole(role);
         return speakBrowser(text, {
@@ -482,12 +445,6 @@ export async function speakAsRole(
 
     if (currentEngine === "browser" || currentEngine === "google-cloud") throw err;
 
-    // Fallback chain: prefer Voxtral (voice-cloning, good quality, has the
-    // user's character voices). Then Google Cloud Neural2. Then browser as
-    // last resort. Previous version went straight to Google Cloud — that
-    // made Gemini failures silently robotic because Google Cloud's generic
-    // voices are the "robot-adjacent" ones in this stack.
-    //
     // Each inner catch must re-throw AbortError so a user-initiated stop
     // (clicking a different line) doesn't silently fall through to the
     // next engine. Without this guard, a rapid click would abort the
@@ -495,27 +452,25 @@ export async function speakAsRole(
     // the next engine would start a fresh AbortController and play audio
     // that overlaps with the newly-requested line.
     try {
-      await speakVoxtralAsRole(text, role);
-    } catch (e1) {
-      if (e1 instanceof DOMException && e1.name === "AbortError") throw e1;
+      await speakGoogleCloudAsRole(text, role);
+      source = "Google Cloud fallback";
+    } catch (e2) {
+      if (e2 instanceof DOMException && e2.name === "AbortError") throw e2;
       try {
-        await speakGoogleCloudAsRole(text, role);
-      } catch (e2) {
-        if (e2 instanceof DOMException && e2.name === "AbortError") throw e2;
-        try {
-          const profile = voiceMap?.get(role) || getVoiceForRole(role);
-          await speakBrowser(text, {
-            pitch: profile.pitch,
-            rate: profile.rate,
-            voiceName: profile.voiceName,
-          });
-        } catch (e3) {
-          if (e3 instanceof DOMException && e3.name === "AbortError") throw e3;
-          throw err;
-        }
+        const profile = voiceMap?.get(role) || getVoiceForRole(role);
+        await speakBrowser(text, {
+          pitch: profile.pitch,
+          rate: profile.rate,
+          voiceName: profile.voiceName,
+        });
+        source = "Browser fallback";
+      } catch (e3) {
+        if (e3 instanceof DOMException && e3.name === "AbortError") throw e3;
+        throw err;
       }
     }
   }
+  report?.(source);
 }
 
 /**
@@ -538,4 +493,3 @@ export function isSpeaking(): boolean {
   if (isWebSpeechPresent()) return speechSynthesis.speaking;
   return false;
 }
-

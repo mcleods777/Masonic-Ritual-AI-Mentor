@@ -189,7 +189,7 @@ export function createWebSpeechEngine(): STTEngine {
 
 /** VAD tuning constants */
 const VAD_SILENCE_THRESHOLD = 0.015; // RMS below this = silence
-const VAD_SILENCE_DURATION_MS = 1800; // ms of silence before auto-stop
+const VAD_SILENCE_DURATION_MS = 3000; // ms of silence before auto-stop
 const VAD_MIN_SPEECH_MS = 500; // ignore silence until user has spoken this long
 const VAD_POLL_INTERVAL_MS = 100; // how often we sample the audio level
 
@@ -284,6 +284,14 @@ export function createWhisperEngine(): STTEngine {
           stopVAD();
 
           if (audioChunks.length === 0) {
+            // A completed recording with no data is still a completed
+            // attempt. Emit an empty final result so consumers can leave
+            // their transcribing state and offer retry/type/skip actions.
+            engine.onResult?.({
+              transcript: "",
+              isFinal: true,
+              confidence: 0,
+            });
             engine.onEnd?.();
             return;
           }
@@ -310,13 +318,11 @@ export function createWhisperEngine(): STTEngine {
 
             const { transcript } = await response.json();
 
-            if (transcript) {
-              engine.onResult?.({
-                transcript,
-                isFinal: true,
-                confidence: 1.0,
-              });
-            }
+            engine.onResult?.({
+              transcript: typeof transcript === "string" ? transcript : "",
+              isFinal: true,
+              confidence: typeof transcript === "string" && transcript.trim() ? 1.0 : 0,
+            });
           } catch (err) {
             engine.onError?.(
               err instanceof Error ? err.message : "Failed to transcribe audio"
