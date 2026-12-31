@@ -50,7 +50,7 @@ export default function SignInForm({
         <p className="text-zinc-200">
           If your email is on the pilot list, a sign-in link is on its way.
         </p>
-        <p className="text-xs text-zinc-500">
+        <p className="text-xs text-slate-300">
           The link expires in 24 hours. Check your inbox (and spam folder).
         </p>
       </div>
@@ -61,7 +61,7 @@ export default function SignInForm({
     <form onSubmit={onSubmit} className="space-y-4">
       {searchParams["signed-out"] === "1" && (
         <p
-          className="text-center text-xs text-zinc-400 -mt-4 mb-2"
+          className="text-center text-xs text-slate-300 -mt-4 mb-2"
           role="status"
         >
           You have been signed out.
@@ -69,7 +69,7 @@ export default function SignInForm({
       )}
 
       <div>
-        <label htmlFor="email" className="block text-xs text-zinc-400 mb-2 tracking-wider">
+        <label htmlFor="email" className="block text-xs text-slate-300 mb-2 tracking-wider">
           EMAIL
         </label>
         <input
@@ -80,7 +80,7 @@ export default function SignInForm({
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           disabled={status === "sending"}
-          className="w-full px-4 py-3 bg-zinc-900 border border-zinc-700 rounded text-zinc-100 focus:outline-none focus:border-amber-500 disabled:opacity-50"
+          className="w-full px-4 py-3 bg-[#091626] border border-slate-500 rounded text-zinc-100 focus:outline-none focus:border-[var(--brass)] disabled:opacity-50"
           placeholder="brother@example.com"
         />
       </div>
@@ -94,7 +94,7 @@ export default function SignInForm({
       <button
         type="submit"
         disabled={status === "sending"}
-        className="w-full px-4 py-3 bg-amber-600 hover:bg-amber-500 text-zinc-950 font-medium rounded tracking-wider disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+        className="w-full px-4 py-3 bg-[var(--brass)] hover:bg-[#ffda97] text-zinc-950 font-medium rounded tracking-wider disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         style={{ fontFamily: "Cinzel, serif", letterSpacing: "0.12em" }}
       >
         {status === "sending" ? "SENDING..." : "SEND SIGN-IN LINK"}
