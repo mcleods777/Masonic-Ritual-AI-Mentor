@@ -81,9 +81,9 @@ export default function UploadPage() {
             {documents.map((doc) => (
               <div
                 key={doc.id}
-                className="flex items-center justify-between px-4 py-3 bg-zinc-800/50 rounded-lg"
+                className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 py-3 bg-zinc-800/50 rounded-lg"
               >
-                <div>
+                <div className="min-w-0 [overflow-wrap:anywhere]">
                   <p className="text-zinc-200 font-medium">{doc.title}</p>
                   <p className="text-xs text-zinc-500">
                     {doc.sectionCount} lines &middot;{" "}
@@ -93,16 +93,16 @@ export default function UploadPage() {
                     )}
                   </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-3 sm:shrink-0">
                   <button
                     onClick={() => router.push(`/practice?doc=${doc.id}`)}
-                    className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-sm font-medium transition-colors"
+                    className="flex-auto min-h-11 whitespace-nowrap px-3 py-2 bg-[var(--brass)] hover:bg-[#ffda97] text-zinc-950 rounded-lg text-sm font-medium transition-colors"
                   >
                     Rehearse
                   </button>
                   <button
                     onClick={() => handleDelete(doc.id)}
-                    className="px-3 py-1.5 bg-zinc-700 hover:bg-red-600 text-zinc-300 hover:text-white rounded-lg text-sm transition-colors"
+                    className="flex-auto min-h-11 whitespace-nowrap px-3 py-2 bg-zinc-700 hover:bg-red-600 text-zinc-300 hover:text-white rounded-lg text-sm transition-colors"
                   >
                     Delete
                   </button>
