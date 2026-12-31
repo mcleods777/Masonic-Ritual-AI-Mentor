@@ -4,7 +4,7 @@ Disabled by default. The manual Upload path stays available. Use a personal brow
 
 ## Publish only with owner approval
 
-1. Use a dedicated **private** Vercel Blob store, not public assets, Drive links or source control. Provide server-only BLOB_STORE_ID and BLOB_READ_WRITE_TOKEN to the approved environment only. Do not expose these to client code or untrusted previews.
+1. Use a dedicated **private** Vercel Blob store, not public assets, Drive links or source control. Connect only the approved production environment. The server uses BLOB_STORE_ID and the Blob SDK with Vercel-managed OIDC. No static read-write token is required. Never expose credentials to client code or untrusted previews.
 2. Prepare one flat ordinary ZIP per package with encrypted .mram files sharing a passphrase. Use neutral filenames and no other content. No nested ZIPs. Use a trusted publisher; verify contents and uncompressed size before upload. Limit 32 files and 128 MiB per ZIP; use smaller batches on phones. Upload as `<id>.zip` at the store root, no random suffix. Use a new id for a revision.
 3. Set server-only RITUAL_LIBRARY to a JSON array. Example shape (replace all sample values):
 
