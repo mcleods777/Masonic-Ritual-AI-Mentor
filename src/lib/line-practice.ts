@@ -34,7 +34,27 @@ export function chunkCue(code: string, chunks: string[], part: number, together:
   return tokens.slice(start, part === chunks.length - 1 ? undefined : cursor).join(' ');
 }
 
-// Never cut a sentence to hit a word count. Keep ordinary turns intact.
+// Only subdivide oversized sentences, and only at spoken pauses.
+function phraseChunks(sentence: string) {
+  const words = sentence.split(' ');
+  if (words.length <= 40) return [sentence];
+  const phrases: string[] = [];
+  let start = 0;
+  for (let end = 7; end <= words.length - 7; end++) {
+    if (end - start < 7 || !/[,;:][”’"')\]]*$/.test(words[end - 1])) continue;
+    // Include short trailing qualifiers but don't cut into a rapid list.
+    if (/,$/.test(words[end - 1])) {
+      const next = words.slice(end, end + 6).findIndex(w => /[,;:]$/.test(w));
+      if (next >= 3) end += next + 1;
+    }
+    if (words.length - end < 7) break;
+    phrases.push(words.slice(start, end).join(' '));
+    start = end;
+  }
+  phrases.push(words.slice(start).join(' '));
+  return phrases;
+}
+
 export function splitLine(text: string) {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (words.length <= 40) return words.length ? [words.join(' ')] : [];
@@ -48,5 +68,5 @@ export function splitLine(text: string) {
     start = i + 1;
   }
   if (start < words.length) parts.push(words.slice(start).join(' '));
-  return parts;
+  return parts.flatMap(phraseChunks);
 }
