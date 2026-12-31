@@ -1,3 +1,4 @@
+import { get } from "@vercel/blob";
 import type { NextRequest } from "next/server";
 import { isEmailAllowed, looksLikeEmail, SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import type { LibraryPackage } from "@/lib/library-package";
@@ -42,19 +43,18 @@ export async function GET(request: NextRequest) {
   const id = request.nextUrl.searchParams.get("id");
   const item = items.find(entry => entry.id === id);
   if (id !== null && !item) return deny(404);
-  const store = process.env.BLOB_STORE_ID?.replace(/^store_/, "");
-  const token = process.env.BLOB_READ_WRITE_TOKEN;
-  if (items.length && (!store || !/^[a-zA-Z0-9-]+$/.test(store) || !token)) return deny(503);
+  const storeId = process.env.BLOB_STORE_ID;
+  if (items.length && (!storeId || !/^(?:store_)?[a-zA-Z0-9-]+$/.test(storeId))) return deny(503);
   if (!item) return Response.json(items, { headers });
   try {
-    const upstream = await fetch(`https://${store}.private.blob.vercel-storage.com/${item.id}.zip?cache=0`, {
-      headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error", signal: request.signal,
+    const upstream = await get(`${item.id}.zip`, {
+      access: "private", storeId, useCache: false, abortSignal: request.signal,
     });
-    if (upstream.status !== 200 || !upstream.body ||
-        (upstream.headers.has("content-length") && Number(upstream.headers.get("content-length")) !== item.bytes)) {
-      await upstream.body?.cancel();
+    if (!upstream || upstream.statusCode !== 200) return deny(502);
+    if (upstream.headers.has("content-length") && Number(upstream.headers.get("content-length")) !== item.bytes) {
+      await upstream.stream.cancel();
       return deny(502);
     }
-    return new Response(upstream.body, { headers: { ...headers, "Content-Type": "application/zip" } });
+    return new Response(upstream.stream, { headers: { ...headers, "Content-Type": "application/zip" } });
   } catch { return deny(502); }
 }

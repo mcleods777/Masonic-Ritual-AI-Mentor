@@ -4,6 +4,8 @@ import { NextRequest } from "next/server";
 import { signSessionToken, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { GET } from "../route";
 
+const readBlob = vi.hoisted(() => vi.fn());
+vi.mock("@vercel/blob", () => ({ get: readBlob }));
 const member = "sample@example.org";
 const item = { id: "demo", title: "Sample", sha256: "a".repeat(64), bytes: 4, count: 1 };
 const entry = { ...item, members: [member] };
@@ -17,10 +19,10 @@ beforeEach(() => {
   vi.stubEnv("LODGE_ALLOWLIST", member + ",other@example.org");
   vi.stubEnv("RITUAL_LIBRARY", JSON.stringify([entry]));
   vi.stubEnv("BLOB_STORE_ID", "store_demo");
-  vi.stubEnv("BLOB_READ_WRITE_TOKEN", "fixture");
-  vi.stubGlobal("fetch", vi.fn());
+  vi.stubEnv("BLOB_READ_WRITE_TOKEN", undefined);
+  readBlob.mockReset();
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllEnvs(); });
 it("does not trust a supplied email, a removed member or a guessed ID", async () => {
   expect((await get("?email=" + member, "")).status).toBe(401);
   expect(await (await get("", "other@example.org")).json()).toEqual([]);
@@ -28,15 +30,17 @@ it("does not trust a supplied email, a removed member or a guessed ID", async ()
   expect((await get("?id=unknown")).status).toBe(404);
   vi.stubEnv("LODGE_ALLOWLIST", "");
   expect((await get("?id=demo")).status).toBe(403);
-  expect(fetch).not.toHaveBeenCalled();
+  expect(readBlob).not.toHaveBeenCalled();
 });
 it("returns only public fields and streams the assigned private object without caching", async () => {
   expect(await (await get()).json()).toEqual([item]);
-  vi.mocked(fetch).mockResolvedValue(new Response("data"));
+  readBlob.mockResolvedValue({ statusCode: 200, headers: new Headers(), stream: new Response("data").body });
   const res = await get("?id=demo");
   expect(await res.text()).toBe("data");
   expect(res.headers.get("Cache-Control")).toContain("no-store");
-  expect(fetch).toHaveBeenCalledWith("https://demo.private.blob.vercel-storage.com/demo.zip?cache=0", expect.objectContaining({ redirect: "error" }));
+  expect(readBlob).toHaveBeenCalledWith("demo.zip", {
+    access: "private", storeId: "store_demo", useCache: false, abortSignal: expect.any(AbortSignal),
+  });
 });
 it("tracks the active allowlist for both catalog and downloads, never a wildcard", async () => {
   const grant = { ...item, members: "active-allowlist" };
@@ -48,15 +52,23 @@ it("tracks the active allowlist for both catalog and downloads, never a wildcard
   expect((await get()).status).toBe(403);
   expect((await get("?id=demo")).status).toBe(403);
   expect((await get("?id=demo", "")).status).toBe(401);
-  expect(fetch).not.toHaveBeenCalled();
-  vi.mocked(fetch).mockResolvedValue(new Response("data"));
+  expect(readBlob).not.toHaveBeenCalled();
+  readBlob.mockResolvedValue({ statusCode: 200, headers: new Headers(), stream: new Response("data").body });
   expect(await (await get("", later)).json()).toEqual([item]);
   expect(await (await get("?id=demo", later)).text()).toBe("data");
   vi.stubEnv("RITUAL_LIBRARY", JSON.stringify([{ ...item, members: "*" }]));
   expect((await get("", later)).status).toBe(503);
 });
+it("rejects missing, stale and wrong-size objects and missing store configuration", async () => {
+  readBlob.mockResolvedValueOnce(null).mockResolvedValueOnce({ statusCode: 304 })
+    .mockResolvedValueOnce({ statusCode: 200, headers: new Headers({ "content-length": "2" }), stream: new Response("xx").body });
+  for (let i = 0; i < 3; i++) expect((await get("?id=demo")).status).toBe(502);
+  vi.stubEnv("BLOB_STORE_ID", undefined);
+  expect((await get("?id=demo")).status).toBe(503);
+  expect(readBlob).toHaveBeenCalledTimes(3);
+});
 it("fails closed for duplicate grants and upstream errors", async () => {
-  vi.mocked(fetch).mockRejectedValue(new Error("sensitive"));
+  readBlob.mockRejectedValue(new Error("sensitive"));
   expect((await get("?id=demo")).status).toBe(502);
   vi.stubEnv("RITUAL_LIBRARY", JSON.stringify([entry, entry]));
   expect((await get()).status).toBe(503);
