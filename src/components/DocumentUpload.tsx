@@ -27,7 +27,7 @@ async function extractMRAMsFromZip(data: ArrayBuffer): Promise<ArrayBuffer[]> {
       if (name.startsWith("__MACOSX/") || name.includes("/._")) return false;
       return bytes.length > 0;
     })
-    .sort(([a], [b]) => a.localeCompare(b));
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
 
   if (mramEntries.length === 0) {
     throw new Error(
@@ -43,6 +43,7 @@ async function extractMRAMsFromZip(data: ArrayBuffer): Promise<ArrayBuffer[]> {
 }
 
 interface DocumentUploadProps {
+  packageSource?: { digest: string; count: number; download: () => Promise<File> };
   onDocumentSaved: (
     docId: string,
     title: string,
@@ -53,7 +54,7 @@ interface DocumentUploadProps {
 
 type UploadStage = "idle" | "passphrase" | "processing";
 
-export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps) {
+export default function DocumentUpload({ onDocumentSaved, packageSource }: DocumentUploadProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [stage, setStage] = useState<UploadStage>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +115,9 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
           return;
         }
 
+        if (packageSource && buffers.length !== packageSource.count) {
+          throw new Error("Package contents do not match. Contact your lodge.");
+        }
         // Store file data and prompt for passphrase
         fileDataRef.current = buffers;
         setStage("passphrase");
@@ -130,7 +134,7 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
         setProgress(null);
       }
     },
-    []
+    [packageSource]
   );
 
   const handleDecrypt = useCallback(async () => {
@@ -154,7 +158,9 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
       }
 
       setProgress(isBatch ? `Found ${total} rituals. Encrypting and saving...` : "Encrypting and saving...");
-      const ids = await saveMRAMDocuments(decrypted);
+      const ids = packageSource
+        ? await saveMRAMDocuments(decrypted, packageSource.digest)
+        : await saveMRAMDocuments(decrypted);
       const saved = decrypted.map((mramDoc, i) => ({
         docId: ids[i],
         title: `${mramDoc.metadata.degree} - ${mramDoc.metadata.ceremony}`,
@@ -192,7 +198,7 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
       }
       setProgress(null);
     }
-  }, [passphrase, onDocumentSaved]);
+  }, [passphrase, onDocumentSaved, packageSource]);
 
   const handleCancel = useCallback(() => {
     fileDataRef.current = null;
@@ -220,10 +226,29 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
     [processFile]
   );
 
+  if (packageSource && stage !== "passphrase") {
+    if (stage === "processing") return <p role="status">{progress}</p>;
+    return <>
+      {error && <p role="alert">{error}</p>}
+      <button type="button" className="mt-3 min-h-12 rounded bg-[var(--brass)] px-4 py-2 font-semibold text-zinc-950"
+        onClick={async () => {
+          setError(null);
+          setStage("processing");
+          setProgress("Getting your encrypted package…");
+          try { await processFile(await packageSource.download()); }
+          catch {
+            setError("Could not get this package. Check your connection or sign in again.");
+            setStage("idle");
+            setProgress(null);
+          }
+        }}>Add to My Library</button>
+    </>;
+  }
+
   // Passphrase entry stage
   if (stage === "passphrase") {
     return (
-      <div className="bg-zinc-900 rounded-xl border border-zinc-800 p-8 text-center space-y-6">
+      <div className="bg-[#091626] rounded-xl border border-slate-700 p-3 sm:p-6 text-center space-y-4">
         <div className="w-16 h-16 mx-auto rounded-full bg-amber-500/10 flex items-center justify-center">
           <svg
             className="w-8 h-8 text-amber-500"
@@ -261,15 +286,16 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
             type="password"
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
+            aria-label="Lodge passphrase"
             placeholder="Lodge passphrase"
             className="w-full px-4 py-3 bg-zinc-800 border border-zinc-700 rounded-lg text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500 text-center"
             autoComplete="off"
           />
-          <div className="flex gap-3 justify-center">
+          <div className="flex flex-wrap gap-3 justify-center">
             <button
               type="submit"
               disabled={!passphrase.trim()}
-              className="px-6 py-3 bg-amber-600 hover:bg-amber-500 disabled:bg-zinc-700 disabled:text-zinc-500 text-white rounded-lg font-medium transition-colors"
+              className="px-4 py-3 bg-[var(--brass)] hover:bg-[#ffda97] disabled:bg-zinc-700 disabled:text-zinc-300 text-zinc-950 rounded-lg font-medium transition-colors"
             >
               Unlock
             </button>
@@ -284,7 +310,7 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
         </form>
 
         {error && (
-          <div className="mt-4 p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-300 text-sm">
+          <div role="alert" className="mt-4 p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-300 text-sm">
             {error}
           </div>
         )}
