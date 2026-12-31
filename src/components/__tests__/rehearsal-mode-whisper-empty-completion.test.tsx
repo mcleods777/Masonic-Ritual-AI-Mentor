@@ -38,6 +38,38 @@ vi.mock("@/lib/performance-history", () => ({ saveSession }));
 const history = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 vi.mock("@/lib/encrypted-history", () => ({ getEncryptedBundles: history }));
 
+it.each(["Full rehearsal", "My lines only"])("resumes the first gap with saved word credit in %s", async mode => {
+  const savedScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {configurable: true, value: vi.fn()});
+  onTestFinished(() => {
+    if (savedScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", savedScroll);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  });
+  const script = ["WM", "SW", "WM", "WM"].map((speaker, order) => ({
+    ...sections[0], id: String(order), speaker, order, text: `Blue gate number ${order}.`, cipherText: `B g n ${order}.`,
+  }));
+  history.mockResolvedValueOnce([{session:{documentId:"resume", role:"WM"},
+    lineScores:[0, 3, 3].map(lineIndex => ({lineIndex, completed:true, accuracy:100}))}]);
+  render(<RehearsalMode sections={script} documentId="resume" />);
+  const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", {name}));
+  click(/WM/); click(mode);
+  fireEvent.click(await screen.findByRole("button", {name:"Resume Practice"}));
+  const row = (i: number) => document.getElementById(`rehearsal-line-${i}`)!;
+  const gap = mode === "Full rehearsal" ? 2 : 1;
+  expect(row(gap).hasAttribute("aria-current")).toBe(true);
+  expect(row(0).dataset.completed).toBe("true");
+  expect(row(gap + 1).dataset.completed).toBe("true");
+  expect(screen.getByText(/2 of 3 lines complete/)).toBeTruthy();
+  const progress = () => screen.getByRole("progressbar").getAttribute("aria-valuenow");
+  expect(progress()).toBe("66.7");
+  fireEvent.click(row(0));
+  click("Practice this chunk");
+  await waitFor(() => expect(engine.onResult).toBeTruthy());
+  await act(async () => engine.onResult?.({transcript:"Blue gate", isFinal:true, confidence:1}));
+  expect(progress()).toBe("66.7");
+  expect(row(0).dataset.completed).toBe("true");
+});
+
 it("shows distinct completed spoken lines per document and role after selection", async () => {
   const script = ["WM", "SW", "WM", "WM"].map((speaker, order) =>
     Object.assign({}, sections[0], {speaker, order, text: order === 3 ? "" : "Blue gate." }));

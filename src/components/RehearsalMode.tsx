@@ -286,30 +286,44 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
   const resume = chunk === null && currentComparison ? resumePoint(transcript, currentComparison) : null;
 
   // Count how many of the user's lines exist in this ceremony
-  const userLineCount = useMemo(() => {
-    if (!selectedRole) return 0;
-    return sections.filter((s) => s.speaker === selectedRole).length;
-  }, [sections, selectedRole]);
+  // History uses original script positions; solo rows have compact indices.
+  // Keep restored credit out of session scores and checkpoint writes.
+  const { done, resumeIndex, userLineCount, totalWords, savedWords } = useMemo(() => {
+    const done = new Set<number>();
+    const savedWords = new Set<string>();
+    let resumeIndex = -1, userLineCount = 0, totalWords = 0;
+    sections.forEach((line, i) => {
+      if (!selectedRole || line.speaker !== selectedRole) return;
+      const text = cleanRitualText(line.text);
+      if (!text) return;
+      const count = wordCount(text);
+      totalWords += count;
+      userLineCount++;
+      if (passed?.has(indices?.[i] ?? i)) {
+        done.add(i);
+        for (let pos = 0; pos < count; pos++) savedWords.add(`${i}:${pos}`);
+      } else if (resumeIndex < 0) resumeIndex = i;
+    });
+    return { done, resumeIndex, userLineCount, totalWords, savedWords };
+  }, [sections, selectedRole, passed, indices]);
 
   // Coverage counts positions, not attempts: A, B, AB must never credit A or B twice.
   const [completedLines, setCompletedLines] = useState(() => new Set<number>());
   const [credited, setCredited] = useState(() => new Set<string>());
-  const totalWords = useMemo(() => sections.reduce((sum, section) =>
-    section.speaker === selectedRole ? sum + wordCount(cleanRitualText(section.text)) : sum, 0),
-    [sections, selectedRole]);
-  const percent = !totalWords ? 0 : credited.size === totalWords ? 100 :
-    Math.min(99.9, Math.round(credited.size * 1000 / totalWords) / 10);
+  const covered = useMemo(() => new Set([...savedWords, ...credited]).size, [savedWords, credited]);
+  const percent = !totalWords ? 0 : covered === totalWords ? 100 :
+    Math.min(99.9, Math.round(covered * 1000 / totalWords) / 10);
   const sessionIdRef = useRef("");
   const [saveError, setSaveError] = useState(false);
   const wordProgress = (
     <div className="space-y-2 pb-2">
       {saveError && <p role="alert">Progress could not be saved on this device.</p>}
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm tabular-nums">
-        <span className="text-slate-200">Your words: {credited.size} of {totalWords}</span>
+        <span className="text-slate-200">Your words: {covered} of {totalWords}</span>
         <strong className="text-amber-200 text-lg">{percent}%</strong>
       </div>
       <div role="progressbar" aria-label="Your words completed" aria-valuenow={percent}
-        aria-valuetext={`${credited.size} of ${totalWords} words · ${percent}%`}
+        aria-valuetext={`${covered} of ${totalWords} words · ${percent}%`}
         className="w-full bg-zinc-800 rounded-full h-2">
         <div className="bg-amber-500 h-2 rounded-full transition-all duration-300"
           style={{ width: `${percent}%` }} />
@@ -334,7 +348,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
   // the resume and gavel knocks never play. This was the root cause of
   // "gavel sounds never audible" — the context was created outside a
   // gesture and stayed permanently suspended.
-  const startRehearsal = useCallback(() => {
+  const startRehearsal = useCallback((startIndex = 0) => {
     warmAudioContext();
     cancelledRef.current = false;
     // SAFETY-06: reset step ceiling + re-read env override on explicit start.
@@ -343,14 +357,14 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
     sessionStartRef.current = new Date().toISOString();
     sessionIdRef.current = crypto.randomUUID();
     setRevealed(false); setPrefix(""); setChunk(null); setChunkPreview(false);
-    setCurrentIndex(0);
+    setCurrentIndex(startIndex);
     setLineResults([]);
     setCredited(new Set());
     setCompletedLines(new Set());
     setRehearsalState("ready");
     stopSpeaking();
     const gen = ++advanceGenRef.current;
-    void advanceInternalRef.current?.(0, gen);
+    void advanceInternalRef.current?.(startIndex, gen);
   }, []);
 
   const [lineMode, setLineMode] = useState<"build" | "whole">("build");
@@ -1179,10 +1193,16 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
                 </span>
               </div>
 
-              <div className="flex items-center gap-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+                {done.size > 0 && resumeIndex >= 0 && (
+                  <button type="button" onClick={() => startRehearsal(resumeIndex)}
+                    className="min-h-11 rounded-lg bg-amber-200 px-6 py-3 font-semibold text-slate-950 hover:bg-amber-100">
+                    Resume Practice
+                  </button>
+                )}
                 <button
                   disabled={sections.length === 0}
-                  onClick={startRehearsal}
+                  onClick={() => startRehearsal()}
                   className="disabled:opacity-40 px-8 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-semibold transition-colors flex items-center gap-2"
                 >
                   <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
@@ -1323,7 +1343,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
           </h2>
           <p className="text-xs text-zinc-500">
             Line {currentIndex + 1} of {sections.length} &middot;{" "}
-            {lineResults.length} of {userLineCount} of your lines practiced
+            {done.size} of {userLineCount} lines complete
           </p>
         </div>
         <button
@@ -1357,7 +1377,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
           const isPast = i < currentIndex;
           const isCurrent = i === currentIndex;
           const isUserSection = section.speaker === selectedRole;
-          const completed = isUserSection && completedLines.has(i);
+          const completed = isUserSection && done.has(i);
           const gavels = section.gavels > 0 ? section.gavels : countGavelMarks(section.text);
           const cleanText = cleanRitualText(section.text);
           const cue = isUserSection && !recalling ? codedCue(section) : null;
