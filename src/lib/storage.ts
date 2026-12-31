@@ -7,7 +7,8 @@
  *     in separate encrypted fields so they never accidentally cross contexts.
  */
 
-import type { MRAMDocument, MRAMRitualSection } from "./mram-format";
+import { libraryDocumentId } from "./library-package";
+import type { MRAMDocument } from "./mram-format";
 import { mramToSections, mramToPlainText } from "./mram-format";
 import {
   openDB,
@@ -78,10 +79,10 @@ interface PreparedImport {
   sections: StoredSectionRecord[];
 }
 
-async function prepareImport(mramDoc: MRAMDocument): Promise<PreparedImport> {
+async function prepareImport(mramDoc: MRAMDocument, sourceId?: string): Promise<PreparedImport> {
   const expiresAt = mramDoc.metadata.expiresAt ?? null;
   assertReadableLifecycle({ lifecycleVersion: 1, expiresAt });
-  const id = crypto.randomUUID();
+  const id = sourceId ?? crypto.randomUUID();
   const sourceSections = mramToSections(mramDoc);
   const { ciphertext: rawTextCipher, iv: rawTextIv } = await encrypt(mramToPlainText(mramDoc));
   const sections: StoredSectionRecord[] = [];
@@ -118,7 +119,7 @@ async function prepareImport(mramDoc: MRAMDocument): Promise<PreparedImport> {
   };
 }
 
-async function commitImports(imports: PreparedImport[]): Promise<string[]> {
+async function commitImports(imports: PreparedImport[], preserveExisting = false): Promise<string[]> {
   const db = await openDB();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -147,8 +148,20 @@ async function commitImports(imports: PreparedImport[]): Promise<string[]> {
         const documents = tx.objectStore(DOCUMENTS_STORE);
         const sections = tx.objectStore(SECTIONS_STORE);
         for (const item of imports) {
-          documents.put(item.document);
-          for (const section of item.sections) sections.put(section);
+          const insert = () => {
+            documents.put(item.document);
+            for (const section of item.sections) sections.put(section);
+          };
+          if (!preserveExisting) {
+            insert();
+            continue;
+          }
+          // Check inside the same transaction so concurrent tabs cannot replace a saved copy.
+          const check = documents.getKey(item.id);
+          check.onsuccess = () => {
+            try { if (check.result === undefined) insert(); }
+            catch (error) { failure = error; abort(); }
+          };
         }
       } catch (error) {
         failure = error;
@@ -161,10 +174,11 @@ async function commitImports(imports: PreparedImport[]): Promise<string[]> {
   }
 }
 
-export async function saveMRAMDocuments(mramDocs: MRAMDocument[]): Promise<string[]> {
+export async function saveMRAMDocuments(mramDocs: MRAMDocument[], digest?: string): Promise<string[]> {
   if (mramDocs.length === 0) return [];
-  const imports = await Promise.all(mramDocs.map(prepareImport));
-  return commitImports(imports);
+  const imports = await Promise.all(mramDocs.map((doc, index) =>
+    prepareImport(doc, digest ? libraryDocumentId(digest, index) : undefined)));
+  return commitImports(imports, !!digest);
 }
 
 export async function saveMRAMDocument(mramDoc: MRAMDocument): Promise<string> {

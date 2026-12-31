@@ -8,6 +8,14 @@ import { DB_NAME, openDB, DOCUMENTS_STORE, SECTIONS_STORE } from "../idb-schema"
 import { getDocumentSections, listDocuments, saveMRAMDocument, saveMRAMDocuments } from "../storage";
 import * as storageCrypto from "../storage-crypto";
 
+it("does not duplicate package documents on repeat import", async () => {
+  const digest = "a".repeat(64);
+  const docs = [doc("First"), doc("Second")];
+  const ids = await saveMRAMDocuments(docs, digest);
+  expect(await saveMRAMDocuments(docs, digest)).toEqual(ids);
+  expect(await listDocuments()).toHaveLength(2);
+});
+
 function doc(ceremony: string): MRAMDocument {
   return { format: "MRAM", version: 1,
     metadata: { jurisdiction: "QA", degree: "QA", ceremony, checksum: "" },

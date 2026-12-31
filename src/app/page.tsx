@@ -4,12 +4,14 @@ import { useEffect, useState } from "react";
 import { getDocumentLifecycle } from "@/lib/document-lifecycle";
 import style from "./lodge.module.css";
 import Link from "next/link";
+import RitualLibrary from "@/components/RitualLibrary";
 import { listDocuments, type StoredDocument } from "@/lib/storage";
 
 export default function HomePage() {
   const [documents, setDocuments] = useState<StoredDocument[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const [added, setAdded] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     listDocuments()
@@ -28,9 +30,18 @@ export default function HomePage() {
         {failed ? <div role="alert">Library unavailable. Reload to try again.</div> : loading ?
           <div role="status">Opening your library…</div> : ready ? (
           <Link href="/practice">Choose a ritual →</Link>
-        ) : <Link href="/upload">Import an encrypted file →</Link>}
+        ) : <a href="#rituals">Get started →</a>}
       </section>
-      <h2>Practice library</h2>
+      <div id="rituals" className="scroll-mt-24" />
+      {!loading && !failed && <RitualLibrary documents={documents} onSaved={() => {
+        listDocuments().then(next => {
+          setDocuments(next);
+          setAdded(true);
+          document.getElementById("practice-library")?.scrollIntoView?.({ block: "start" });
+        }).catch(() => setFailed(true));
+      }} />}
+      <h2 id="practice-library" className="scroll-mt-24">Practice library</h2>
+      {added && <p role="status">Added to this browser. Choose a ritual below to rehearse.</p>}
       {library.length > 0 && <div className={style.library}>
         {library.map(({ doc, status }) => {
           const [degree, ...rest] = doc.title.split(" - ");
@@ -51,7 +62,7 @@ export default function HomePage() {
           </Link>;
         })}
       </div>}
-      {!loading && !failed && !library.length && <p>Import a .mram file, choose your role, then rehearse aloud or type from memory.</p>}
+      {!loading && !failed && !library.length && <p>Add a lodge package or import a .mram file to start practicing.</p>}
       <nav aria-label="Study tools">
         <Link href="/upload">Import files</Link><Link href="/practice">Practice</Link>
         <Link href="/progress">Progress</Link><Link href="/walkthrough">Guide</Link>
