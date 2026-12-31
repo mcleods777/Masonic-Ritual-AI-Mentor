@@ -65,11 +65,11 @@ export interface PaidRouteGuardDeny {
 
 export type PaidRouteGuardResult = PaidRouteGuardAllow | PaidRouteGuardDeny;
 
-// D-01: 60 calls/hour per user, aggregate across all paid routes.
+// D-01: 60 calls/hour per user, aggregate across non-transcription paid routes.
 const PER_USER_HOUR_LIMIT = 60;
 const HOUR_MS = 60 * 60 * 1000;
 
-// D-02: 300 calls/day per user, aggregate across all paid routes.
+// D-02: 300 calls/day per user, aggregate across non-transcription paid routes.
 const PER_USER_DAY_LIMIT = 300;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -126,7 +126,8 @@ function rateLimitedResponse(retryAfterSeconds: number): NextResponse {
  *      Missing/invalid → 401 `{error:"client_token_invalid"}`. Middleware
  *      already enforces this on /api/*; the route-level re-check is
  *      belt-and-suspenders against a future middleware-skip quirk.
- *   3. Rate-limit buckets — per-user hour (60) → per-user day (300) →
+ *   3. Whisper has independent rolling limits (500/hour, 2000/day).
+ *      Other paid routes — per-user hour (60) → per-user day (300) →
  *      per-route hour (100). Keyed off tokenPayload.sub (canonical
  *      hashedUser from the client-token mint). First failing bucket
  *      short-circuits with 429.
@@ -169,6 +170,12 @@ export async function applyPaidRouteGuards(
   //    re-derivation and there's no cookie-vs-IP drift.
   const hashedUser = tokenPayload.sub;
   const userKey = hashedUser;
+
+  if (opts.routeName === "transcribe") {
+    const quota = rateLimit(`whisper:${userKey}`, 2000, DAY_MS, {limit: 500, windowMs: HOUR_MS});
+    if (!quota.allowed) return { kind: "deny", response: rateLimitedResponse(quota.retryAfterSeconds) };
+    return { kind: "allow", hashedUser, userKey };
+  }
 
   // 4. Rate-limit buckets (D-01/D-02/D-03), checked in priority order.
   const hourCheck = rateLimit(

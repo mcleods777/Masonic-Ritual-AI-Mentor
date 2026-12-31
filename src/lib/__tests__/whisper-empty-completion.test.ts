@@ -95,6 +95,23 @@ describe("createWhisperEngine MM-02 completion", () => {
     expect(engine.onEnd).toHaveBeenCalledTimes(1);
   });
 
+  it("reports retry seconds on a 429 without grading", async () => {
+    installMediaMocks();
+    vi.mocked(fetchApi).mockResolvedValue(Response.json({error: "rate_limited"},
+      {status: 429, headers: {"Retry-After": "95"}}));
+    const engine = createWhisperEngine();
+    engine.onError = vi.fn();
+    engine.onEnd = vi.fn();
+    engine.onResult = vi.fn();
+    await engine.start();
+    recorderInstances.at(-1)!.emitChunk();
+    engine.stop();
+    await flush();
+    expect(engine.onError).toHaveBeenCalledWith("rate_limited", 95);
+    expect(engine.onResult).not.toHaveBeenCalled();
+    expect(engine.onEnd).toHaveBeenCalledOnce();
+  });
+
   it("preserves a normal final transcript", async () => {
     installMediaMocks();
     vi.mocked(fetchApi).mockResolvedValue(new Response(JSON.stringify({ transcript: "The lodge is open" }), { status: 200 }));

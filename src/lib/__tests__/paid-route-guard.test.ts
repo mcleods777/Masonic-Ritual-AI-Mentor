@@ -19,7 +19,7 @@
  *     {kind:"allow", hashedUser: sub, userKey: sub}.
  */
 
-import { beforeEach, afterEach, describe, expect, it } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import {
   applyPaidRouteGuards,
@@ -188,6 +188,28 @@ describe("applyPaidRouteGuards", () => {
   });
 
   describe("rate-limit buckets (D-01/D-02/D-03)", () => {
+    it("isolates Whisper and enforces the longer wait at the daily boundary", async () => {
+      const hashedUser = "whisper123456789";
+      const clock = vi.spyOn(Date, "now");
+      const start = Date.now();
+      try {
+        for (let h = 0; h < 4; h++) {
+          clock.mockReturnValue(start + h * 3600000);
+          const req = await makeAuthedRequest({hashedUser});
+          for (let i = 0; i < 500; i++) {
+            const result = await applyPaidRouteGuards(req, {routeName: "transcribe"});
+            expect(result.kind).toBe("allow");
+          }
+          const blocked = await applyPaidRouteGuards(req, {routeName: "transcribe"});
+          expect(blocked.kind === "deny" && blocked.response.headers.get("Retry-After"))
+            .toBe(String(h === 3 ? 21 * 3600 : 3600));
+          expect((await applyPaidRouteGuards(req, {routeName: "feedback"})).kind).toBe("allow");
+        }
+        clock.mockReturnValue(start + 86400000);
+        expect((await applyPaidRouteGuards(await makeAuthedRequest({hashedUser}), {routeName: "transcribe"})).kind).toBe("allow");
+      } finally { clock.mockRestore(); }
+    });
+
     it("per-user hour cap: 60 allowed, 61st returns 429 + Retry-After", async () => {
       const sub = "ratelimit1111111";
       for (let i = 0; i < 60; i++) {

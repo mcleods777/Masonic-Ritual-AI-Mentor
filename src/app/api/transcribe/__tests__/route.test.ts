@@ -9,7 +9,7 @@
  * Covers:
  *   1. Happy path: valid audio + Bearer → 200 + {transcript}, and
  *      [AUDIT] is logged with kind:"stt" + route:"/api/transcribe".
- *   2. Rate-limit: 61st call from the same hashedUser → 429.
+ *   2. Rate-limit: 501st call from the same hashedUser → 429.
  *   3. No emit on upstream error: Groq Whisper 5xx → no [AUDIT] call.
  */
 
@@ -105,14 +105,14 @@ describe("POST /api/transcribe (SAFETY-03 guard + audit)", () => {
     expect(typeof record.estimatedCostUSD).toBe("number");
   });
 
-  it("rate-limit: 61st call from same hashedUser returns 429", async () => {
+  it("rate-limit: 501st call from same hashedUser returns 429", async () => {
     logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () => okWhisperResponse("duly tiled"));
 
     const hashedUser = "sttrate11111abcd";
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 500; i++) {
       const req = await makeAuthedRequest({ hashedUser });
       const res = await POST(req);
       expect(res.status).toBe(200);
@@ -122,6 +122,16 @@ describe("POST /api/transcribe (SAFETY-03 guard + audit)", () => {
     const overRes = await POST(over);
     expect(overRes.status).toBe(429);
     expect(overRes.headers.get("Retry-After")).not.toBeNull();
+  });
+
+  it("passes upstream retry timing without exposing provider details", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("private", {status: 429, headers: {"Retry-After": "95"}}));
+    const res = await POST(await makeAuthedRequest({hashedUser: "stterr123456789a"}));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("95");
+    expect(await res.text()).not.toContain("private");
   });
 
   it("no emit on upstream 5xx: [AUDIT] is never logged", async () => {

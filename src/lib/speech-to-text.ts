@@ -20,7 +20,7 @@ export interface STTEngine {
   stop(): void;
   isListening(): boolean;
   onResult: ((result: STTResult) => void) | null;
-  onError: ((error: string) => void) | null;
+  onError: ((error: string, retrySeconds?: number) => void) | null;
   onEnd: (() => void) | null;
   /** Called when silence is detected for the configured duration. */
   onSilence: (() => void) | null;
@@ -311,7 +311,13 @@ export function createWhisperEngine(): STTEngine {
 
             if (!response.ok) {
               const err = await response.json().catch(() => ({ error: response.statusText }));
-              engine.onError?.(err.error || "Transcription failed");
+              if (response.status === 429) {
+                const raw = response.headers.get("Retry-After");
+                const seconds = raw && isNaN(Number(raw))
+                  ? (Date.parse(raw) - Date.now()) / 1000 : Number(raw);
+                engine.onError?.(err?.error === "rate_limited" ? "rate_limited" : "provider_rate_limited",
+                  Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined);
+              } else engine.onError?.(err?.error || "Transcription failed");
               engine.onEnd?.();
               return;
             }
