@@ -17,6 +17,7 @@
 type Bucket = number[]; // request timestamps (ms) within the active window
 
 const buckets = new Map<string, Bucket>();
+const windows = new Map<string, number>();
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -28,6 +29,7 @@ export function rateLimit(
   key: string,
   limit: number,
   windowMs: number,
+  burst?: { limit: number; windowMs: number },
 ): RateLimitResult {
   const now = Date.now();
   const windowStart = now - windowMs;
@@ -35,9 +37,13 @@ export function rateLimit(
   const existing = buckets.get(key) ?? [];
   const trimmed = existing.filter((t) => t > windowStart);
 
-  if (trimmed.length >= limit) {
-    const oldest = trimmed[0];
-    const retryAfterMs = Math.max(oldest + windowMs - now, 0);
+  // Check both rolling windows before recording a hit. Denials never
+  // consume quota; the later reset governs if both windows are full.
+  const reset = trimmed.length >= limit ? trimmed[trimmed.length - limit] + windowMs : 0;
+  const burstReset = burst && trimmed.length >= burst.limit
+    ? trimmed[trimmed.length - burst.limit] + burst.windowMs : 0;
+  const retryAfterMs = Math.max(reset, burstReset) - now;
+  if (retryAfterMs > 0) {
     buckets.set(key, trimmed);
     return {
       allowed: false,
@@ -49,27 +55,30 @@ export function rateLimit(
   trimmed.push(now);
   buckets.set(key, trimmed);
 
-  if (buckets.size > 5000) evictOldest(now, windowMs);
+  windows.set(key, windowMs);
+  if (buckets.size > 5000) evictOldest(now);
 
   return {
     allowed: true,
-    remaining: limit - trimmed.length,
+    remaining: burst ? Math.min(limit - trimmed.length,
+      burst.limit - trimmed.filter(t => t > now - burst.windowMs).length) : limit - trimmed.length,
     retryAfterSeconds: 0,
   };
 }
 
-function evictOldest(now: number, windowMs: number) {
-  const cutoff = now - windowMs;
+function evictOldest(now: number) {
   for (const [k, bucket] of buckets.entries()) {
-    const fresh = bucket.filter((t) => t > cutoff);
-    if (fresh.length === 0) buckets.delete(k);
-    else buckets.set(k, fresh);
+    if (bucket[bucket.length - 1] <= now - windows.get(k)!) {
+      buckets.delete(k);
+      windows.delete(k);
+    }
   }
 }
 
 /** Test-only: wipe all buckets between test cases. */
 export function __resetRateLimitForTests(): void {
   buckets.clear();
+  windows.clear();
 }
 
 export function getClientIp(req: Request): string {

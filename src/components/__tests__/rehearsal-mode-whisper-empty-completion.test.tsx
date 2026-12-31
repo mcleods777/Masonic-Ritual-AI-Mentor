@@ -11,7 +11,7 @@ const { engine } = vi.hoisted(() => ({
     stop: vi.fn(),
     isListening: vi.fn(() => true),
     onResult: null as ((result: { transcript: string; isFinal: boolean; confidence: number }) => void) | null,
-    onError: null as ((error: string) => void) | null,
+    onError: null as ((error: string, seconds?: number) => void) | null,
     onEnd: null as (() => void) | null,
     onSilence: null as (() => void) | null,
   },
@@ -500,6 +500,18 @@ afterEach(() => {
 });
 
 describe("RehearsalMode Whisper completion", () => {
+  it("offers browser retry on the same turn after a Whisper limit", async () => {
+    await startWhisper();
+    fireEvent.click(screen.getByRole("button", {name: "Done Speaking"}));
+    act(() => { engine.onError?.("rate_limited", 95); engine.onEnd?.(); });
+    expect(screen.getByText(/1m 35s/)).toBeTruthy();
+    expect(createWebSpeechEngine).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", {name: "Retry with Browser"}));
+    expect(createWebSpeechEngine).toHaveBeenCalledOnce();
+    expect(screen.getByText("A blue square.")).toBeTruthy();
+    expect(saveSession).not.toHaveBeenCalled();
+  });
+
   it("scores one normal final transcript even when onEnd follows", async () => {
     await startWhisper();
     fireEvent.click(screen.getByRole("button", { name: "Done Speaking" }));

@@ -98,6 +98,20 @@ interface LineResult {
   comparison: ComparisonResult;
 }
 
+function WhisperWait({ seconds }: { seconds: number }) {
+  const [left, setLeft] = useState(seconds);
+  useEffect(() => {
+    const deadline = Date.now() + seconds * 1000;
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setLeft(remaining);
+      if (!remaining) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [seconds]);
+  return <span role="timer">{left ? ` Retry in ${Math.floor(left / 60)}m ${left % 60}s.` : " You can retry now."}</span>;
+}
+
 export default function RehearsalMode({ sections: source, documentId, documentTitle }: RehearsalModeProps) {
   // Older imports may store the shared WM/Chaplain turn under Ch. Keep the
   // original script indices and audio; Listen still receives the source.
@@ -123,12 +137,15 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
   const [transcript, setTranscript] = useState("");
   const [currentComparison, setCurrentComparison] = useState<ComparisonResult | null>(null);
   const [lineResults, setLineResults] = useState<LineResult[]>([]);
+  const [retrySeconds, setRetrySeconds] = useState<number>();
+
   const [sttError, setSttError] = useState<string | null>(null);
   const [inputMode, setInputMode] = useState<"voice" | "type">("voice");
   const preview = process.env.NODE_ENV === "development" && typeof location !== "undefined" &&
     ["http://localhost:3478", "http://127.0.0.1:3478"].includes(location.origin);
   const whisperUnavailable = preview && (process.env.NEXT_PUBLIC_LOCAL_WHISPER !== "1" ||
     location.origin !== "http://localhost:3478");
+  const limited = sttError === "rate_limited" || sttError === "provider_rate_limited";
   const [sttProvider, setSTTProvider] = useState<STTProvider | "hybrid">(preview ? "browser" : "whisper");
   const [ttsToast, setTtsToast] = useState<string | null>(null);
 
@@ -585,9 +602,10 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
         }
       };
 
-      engine.onError = (error) => {
+      engine.onError = (error, wait) => {
         if (isStaleAttempt()) return;
         stopCaptions();
+        setRetrySeconds(wait);
         setSttError(error);
         setRehearsalState("user-turn");
       };
@@ -1676,9 +1694,23 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
               </>
             ) : (
               <div className="text-center">
-                <p className="text-zinc-400 text-sm mb-4">
+                {limited ? (
+                  <div className="mb-3 space-y-2 text-sm text-amber-100">
+                    <p>{sttError === "rate_limited" ? "Whisper practice limit reached." : "Groq has temporarily limited Whisper."}
+                      {retrySeconds ? <WhisperWait seconds={retrySeconds} /> : " Try again later."}
+                    </p>
+                    {isWebSpeechAvailable() && <>
+                      <button type="button" className={primary} onClick={() => {
+                        sttProviderRef.current = "browser";
+                        setSTTProvider("browser");
+                        startListening();
+                      }}>Retry with Browser</button>
+                      <p>Speak again to continue with Browser. Audio may go to your browser’s speech service.</p>
+                    </>}
+                  </div>
+                ) : <p className="text-zinc-400 text-sm mb-4">
                   No recitation captured. Try again or skip this line.
-                </p>
+                </p>}
                 {chunk !== null && !sttError && <p className="text-lg leading-relaxed mb-4">{target}</p>}
                 {chunk === null ? chunkEntry : chunkControls}
                 <div className="mt-2 flex flex-wrap justify-center gap-1.5">
@@ -1690,6 +1722,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
                   </button>
                   <button
                     onClick={() => {
+                      setSttError(null);
                       setInputMode("type");
                       setTranscript("");
                       setRehearsalState("user-turn");
@@ -1713,7 +1746,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
         )}
 
         {/* STT error */}
-        {sttError && (
+        {sttError && !limited && (
           <div className="mt-4 p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-300 text-sm">
             {sttError}
           </div>

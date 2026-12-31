@@ -91,6 +91,13 @@ export async function POST(req: NextRequest) {
     const latencyMs = Date.now() - t0;
 
     if (!response.ok) {
+      if (response.status === 429) {
+        const retry = response.headers.get("Retry-After");
+        console.warn("Groq Whisper API error: 429", { retryAfter: retry });
+        return Response.json({ error: "provider_rate_limited" }, {
+          status: 429, headers: retry ? { "Retry-After": retry } : {},
+        });
+      }
       const errorText = await response.text();
       console.error("Groq Whisper API error:", response.status, errorText);
       return Response.json(
