@@ -12,6 +12,8 @@ import {
   type RitualSectionWithCipher,
 } from "@/lib/storage";
 
+import { getDocumentLifecycle } from "@/lib/document-lifecycle";
+
 type PracticeTab = "rehearsal" | "listen";
 
 function PracticeContent() {
@@ -23,98 +25,117 @@ function PracticeContent() {
   const [sections, setSections] = useState<RitualSectionWithCipher[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<PracticeTab>("rehearsal");
-  const tabOrder: PracticeTab[] = ["rehearsal", "listen"];
-
-  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    const currentIndex = tabOrder.indexOf(activeTab);
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % tabOrder.length;
-    if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabOrder.length) % tabOrder.length;
-    if (event.key === "Home") nextIndex = 0;
-    if (event.key === "End") nextIndex = tabOrder.length - 1;
-    if (nextIndex === null) return;
-    event.preventDefault();
-    const nextTab = tabOrder[nextIndex];
-    setActiveTab(nextTab);
-    document.getElementById(`practice-tab-${nextTab}`)?.focus();
-  };
 
   // Check if document has multiple speakers (needed for rehearsal)
-  const selectedDocument = documents.find((d) => d.id === selectedDocId);
-
   const hasMultipleSpeakers = new Set(
     sections.filter((s) => s.speaker).map((s) => s.speaker)
   ).size > 1;
 
-  // Load documents list
+  const [loadError, setLoadError] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [locked, setLocked] = useState(false);
+  const selectedDocument = documents.find((d) => d.id === selectedDocId);
+
+  // One load owns both metadata and sections; obsolete results cannot
+  // attach an earlier document's plaintext to the new selection.
   useEffect(() => {
-    listDocuments()
-      .then((docs) => {
+    let cancelled = false;
+    const timeout = window.setTimeout(() => {
+      cancelled = true;
+      setLoadError(true);
+      setLoading(false);
+    }, 15000);
+    async function load() {
+      setLoading(true);
+      setLoadError(false);
+      setSections([]);
+      try {
+        const docs = await listDocuments();
+        if (cancelled) return;
         setDocuments(docs);
-        // Auto-select first document if none specified
-        if (!selectedDocId && docs.length > 0) {
-          setSelectedDocId(docs[0].id);
+        const id = selectedDocId ?? docs[0]?.id;
+        if (id && id !== selectedDocId) { setSelectedDocId(id); return; }
+        const current = docs.find((d) => d.id === id);
+        if (!current) {
+          if (id) setLoadError(true);
+          return;
         }
-      })
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, [selectedDocId]);
+        const state = getDocumentLifecycle(current);
+        if (state === "expired" || state === "invalid") { setLocked(true); return; }
+        setLocked(false);
+        const loaded = await getDocumentSections(current.id);
+        if (!cancelled) {
+          const afterRead = getDocumentLifecycle(current);
+          if (afterRead === "expired" || afterRead === "invalid") setLocked(true);
+          else setSections(loaded);
+        }
+      } catch {
+        if (!cancelled) setLoadError(true);
+      } finally {
+        window.clearTimeout(timeout);
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void load();
+    return () => { cancelled = true; window.clearTimeout(timeout); };
+  }, [selectedDocId, reload]);
 
-  // Load sections when document changes
+  // Unmount rehearsal/listening at expiry to trigger their audio, recording,
+  // and preload cleanup. Recheck on resume after browser timer suspension.
   useEffect(() => {
-    if (!selectedDocId) return;
-    getDocumentSections(selectedDocId)
-      .then(setSections)
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, [selectedDocId]);
+    if (!selectedDocument) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      if (timer) clearTimeout(timer);
+      const state = getDocumentLifecycle(selectedDocument);
+      if (state === "expired" || state === "invalid") {
+        setLocked(true);
+        setSections([]);
+        return;
+      }
+      if (selectedDocument.expiresAt) {
+        const delay = new Date(selectedDocument.expiresAt).getTime() - Date.now();
+        timer = setTimeout(check, Math.max(1, Math.min(delay, 2_147_483_647)));
+      }
+    };
+    check();
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+    };
+  }, [selectedDocument]);
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <div className="w-8 h-8 border-4 border-amber-500 border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
+  if (loading) return <PracticeOpening />;
+  if (loadError) return <PracticeOpening retry={() => setReload((n) => n + 1)} />;
 
   if (documents.length === 0) {
     return (
-      <div className="text-center py-20">
-        <div className="w-16 h-16 mx-auto rounded-full bg-zinc-800 flex items-center justify-center mb-4">
-          <svg
-            className="w-8 h-8 text-zinc-600"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2}
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-            />
-          </svg>
+      <div className="lodge-room">
+        <section className="lodge-entry">
+          <span className="lodge-label">Masonic Ritual Mentor</span>
+          <h1>Practice room</h1>
+          <p>Open an encrypted ritual to rehearse your part or listen to the full dialogue.</p>
+          <Link href="/upload" className="lodge-action">Upload Ritual</Link>
+        </section>
+        <div className="lodge-guide">
+          <h2>First rehearsal</h2>
+          <ol>
+            <li>Import your .mram file and enter its passphrase.</li>
+            <li>Choose your role and section.</li>
+            <li>Speak your lines or type them from memory.</li>
+          </ol>
+          <Link href="/walkthrough">Open the practice guide →</Link>
         </div>
-        <h2 className="text-xl font-semibold text-zinc-300">
-          No Documents Uploaded
-        </h2>
-        <p className="text-zinc-500 mt-2 max-w-md mx-auto">
-          Upload your encrypted ritual file first so you can practice reciting
-          from memory.
-        </p>
-        <Link
-          href="/upload"
-          className="inline-block mt-6 px-6 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-medium transition-colors"
-        >
-          Upload Ritual
-        </Link>
       </div>
     );
   }
 
   return (
-    <div className="practice-workspace space-y-5">
-      <div className="practice-header flex flex-col gap-4">
+    <div className="practice-workspace lodge-room space-y-5">
+      <div className="practice-header lodge-title flex flex-col gap-4">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <p className="practice-eyebrow">Practice workspace</p>
@@ -146,20 +167,29 @@ function PracticeContent() {
             ))}
           </select>
           </label>
-        )}
+          )}
           </div>
-        </div>
+          </div>
 
+          {selectedDocument && getDocumentLifecycle(selectedDocument) === "unknown" && (
+        <div role="status" className="rounded-lg border border-amber-500/40 p-4 text-amber-200">
+          Expiration unknown — re-import the original encrypted file to verify its policy. This legacy copy remains readable.
+        </div>
+      )}
+      {locked && (
+        <div role="alert" className="rounded-lg border border-red-500/40 p-4 space-y-3">
+          <p>{selectedDocument && getDocumentLifecycle(selectedDocument) === "expired"
+            ? "This document has expired. It is locked, not deleted."
+            : "This document has invalid expiration metadata. It is locked, not deleted."}</p>
+          <Link href="/upload" className="text-amber-300 underline">Upload a refreshed ritual</Link>
+        </div>
+      )}
 
       {/* Mode Toggle */}
       <div role="tablist" aria-label="Practice mode" className="practice-tabs flex bg-zinc-800/50 rounded-lg p-1 w-fit">
         <button
-          id="practice-tab-rehearsal"
           role="tab"
-          aria-controls="practice-panel-rehearsal"
           aria-selected={activeTab === "rehearsal"}
-          tabIndex={activeTab === "rehearsal" ? 0 : -1}
-          onKeyDown={handleTabKeyDown}
           onClick={() => setActiveTab("rehearsal")}
           className={`
             px-5 py-2 rounded-md text-sm font-medium transition-all
@@ -176,12 +206,8 @@ function PracticeContent() {
           </span>
         </button>
         <button
-          id="practice-tab-listen"
           role="tab"
-          aria-controls="practice-panel-listen"
           aria-selected={activeTab === "listen"}
-          tabIndex={activeTab === "listen" ? 0 : -1}
-          onKeyDown={handleTabKeyDown}
           onClick={() => setActiveTab("listen")}
           className={`
             px-5 py-2 rounded-md text-sm font-medium transition-all
@@ -199,15 +225,9 @@ function PracticeContent() {
         </button>
       </div>
 
-      <div
-        id={`practice-panel-${activeTab}`}
-        role="tabpanel"
-        aria-labelledby={`practice-tab-${activeTab}`}
-        tabIndex={0}
-      >
-      {sections.length > 0 ? (
+      {locked ? null : sections.length > 0 ? (
         activeTab === "rehearsal" && hasMultipleSpeakers ? (
-          <RehearsalMode sections={sections} documentId={selectedDocId || undefined} documentTitle={documents.find(d => d.id === selectedDocId)?.title} />
+          <RehearsalMode key={selectedDocId} sections={sections} documentId={selectedDocId || undefined} documentTitle={documents.find(d => d.id === selectedDocId)?.title} />
         ) : activeTab === "rehearsal" && !hasMultipleSpeakers ? (
           <div className="bg-zinc-900 rounded-xl border border-zinc-800 p-6 text-center">
             <p className="text-zinc-400">
@@ -244,26 +264,31 @@ function PracticeContent() {
           </p>
         </div>
       )}
-      </div>
-      <div
-        id={`practice-panel-${activeTab === "rehearsal" ? "listen" : "rehearsal"}`}
-        role="tabpanel"
-        aria-labelledby={`practice-tab-${activeTab === "rehearsal" ? "listen" : "rehearsal"}`}
-        hidden
-      />
+    </div>
+  );
+}
+
+function PracticeOpening({ retry }: { retry?: () => void }) {
+  return (
+    <div className="lodge-room">
+      <section className="lodge-entry">
+        <span className="lodge-label">Masonic Ritual Mentor</span>
+        <h1>Practice room</h1>
+        {retry ? <>
+          <p role="alert">Unable to read local documents. Your stored data has not been deleted.</p>
+          <button onClick={retry} className="lodge-action">Retry</button>
+        </> : <>
+          <p role="status">Opening your library on this device…</p>
+          <a className="lodge-action" href="/practice">Reload practice</a>
+        </>}
+      </section>
     </div>
   );
 }
 
 export default function PracticePage() {
   return (
-    <Suspense
-      fallback={
-        <div className="flex items-center justify-center py-20">
-          <div className="w-8 h-8 border-4 border-amber-500 border-t-transparent rounded-full animate-spin" />
-        </div>
-      }
-    >
+    <Suspense fallback={<PracticeOpening />}>
       <PracticeContent />
     </Suspense>
   );

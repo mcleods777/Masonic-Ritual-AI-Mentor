@@ -45,11 +45,9 @@ import { verifyClientToken } from "./auth";
 
 export type PaidRouteName =
   | "tts:gemini"
-  | "tts:elevenlabs"
   | "tts:google"
   | "tts:deepgram"
   | "tts:kokoro"
-  | "tts:voxtral"
   | "tts:engines"
   | "transcribe"
   | "feedback";

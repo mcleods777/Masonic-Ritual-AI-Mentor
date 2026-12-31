@@ -1,10 +1,13 @@
 "use client";
+import { getEncryptedBundles } from "@/lib/encrypted-history";
 
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import Link from "next/link";
+import { codedCue, soloPassages } from "@/lib/solo-passages";
 import type { RitualSectionWithCipher } from "@/lib/storage";
 import { cleanRitualText } from "@/lib/document-parser";
-import { compareTexts, type ComparisonResult } from "@/lib/text-comparison";
+import { compareTexts, normalize, type ComparisonResult } from "@/lib/text-comparison";
+import { chunkCue, resumePoint, splitLine } from "@/lib/line-practice";
 import { getRoleIcon } from "./MasonicIcons";
 import {
   createWebSpeechEngine,
@@ -36,6 +39,7 @@ import {
   DEFAULT_AUTO_ADVANCE_BEAT_MS,
 } from "@/lib/rehearsal-decision";
 import DiffDisplay from "./DiffDisplay";
+import ReferenceFeedback from "./ReferenceFeedback";
 import {
   saveSession,
   type PracticeSession,
@@ -84,13 +88,18 @@ type RehearsalState =
 // The actual routing is done by planComparisonAction, a pure function that's
 // unit-tested directly.
 
+function wordCount(text: string) {
+  return normalize(text).split(/\s+/).filter(Boolean).length;
+}
+
 interface LineResult {
   sectionIndex: number;
   accuracy: number;
   comparison: ComparisonResult;
 }
 
-export default function RehearsalMode({ sections, documentId, documentTitle }: RehearsalModeProps) {
+export default function RehearsalMode({ sections: script, documentId, documentTitle }: RehearsalModeProps) {
+  const [revealed, setRevealed] = useState(false);
   // Setup state
   const [selectedRole, setSelectedRole] = useState<string | null>(null);
   const [rehearsalState, setRehearsalState] = useState<RehearsalState>("setup");
@@ -100,15 +109,27 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
   const [lineResults, setLineResults] = useState<LineResult[]>([]);
   const [sttError, setSttError] = useState<string | null>(null);
   const [inputMode, setInputMode] = useState<"voice" | "type">("voice");
-  const [sttProvider, setSTTProvider] = useState<STTProvider>("whisper");
+  const preview = process.env.NODE_ENV === "development" && typeof location !== "undefined" &&
+    ["http://localhost:3478", "http://127.0.0.1:3478"].includes(location.origin);
+  const whisperUnavailable = preview && (process.env.NEXT_PUBLIC_LOCAL_WHISPER !== "1" ||
+    location.origin !== "http://localhost:3478");
+  const [sttProvider, setSTTProvider] = useState<STTProvider | "hybrid">(preview ? "browser" : "whisper");
   const [ttsToast, setTtsToast] = useState<string | null>(null);
 
 
+  const captionRef = useRef<STTEngine | null>(null);
+  const [captionFailed, setCaptionFailed] = useState(false);
+  const stopCaptions = useCallback(() => {
+    const captions = captionRef.current;
+    captionRef.current = null;
+    captions?.stop();
+  }, []);
   const engineRef = useRef<STTEngine | null>(null);
-  const sttProviderRef = useRef<STTProvider>(sttProvider);
+  const sttProviderRef = useRef<STTProvider | "hybrid">(sttProvider);
   const transcriptRef = useRef<string>("");
   const voiceMapRef = useRef<Map<string, RoleVoiceProfile>>(new Map());
   const cancelledRef = useRef(false);
+  const sttAttemptRef = useRef(0);
   const advanceGenRef = useRef(0); // generation counter to prevent overlapping advanceToLine chains
   // SAFETY-06: step-ceiling state (see MAX_SESSION_STEPS at module scope).
   const stepCountRef = useRef(0);
@@ -123,6 +144,15 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
   }, [sttProvider]);
   const sessionStartRef = useRef<string>(new Date().toISOString());
 
+  const [solo, setSolo] = useState(false);
+  const passages = useMemo(() => soloPassages(script, selectedRole), [script, selectedRole]);
+  // Preserve script order and original line numbers for history.
+  const indices = useMemo(() => solo ? passages.flatMap(p => p.indices) : null, [solo, passages]);
+  const sections = useMemo(() => indices ? indices.map(i => script[i]) : script, [indices, script]);
+  const activePassage = indices && passages.find(p => p.indices.includes(indices[currentIndex]));
+  const leadIn = activePassage?.cue != null ? script[activePassage.cue] : null;
+  const preload = !solo && rehearsalState !== "setup" && rehearsalState !== "complete";
+
   // Extract unique roles from sections (only those with speaker lines)
   const availableRoles = useMemo(() => {
     // Only list roles that have at least one line with recitable text. This
@@ -130,13 +160,35 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
     // text) and any speaker whose lines are 100% silent stage actions, so the
     // user can't pick a role with nothing to rehearse.
     const rolesWithSpokenText = new Set<string>();
-    for (const section of sections) {
+    for (const section of script) {
       if (section.speaker && cleanRitualText(section.text).length > 0) {
         rolesWithSpokenText.add(section.speaker);
       }
     }
     return Array.from(rolesWithSpokenText);
-  }, [sections]);
+  }, [script]);
+
+  const [passed, setPassed] = useState<Set<number> | null>(null);
+  const [historyError, setHistoryError] = useState(false);
+  useEffect(() => {
+    if (!documentId) return;
+    let active = true;
+    getEncryptedBundles().then(bundles => {
+      if (!active) return;
+      const restored = new Set<number>();
+      for (const { session, lineScores } of bundles) {
+        if (session.documentId !== documentId || !session.role) continue;
+        for (const line of lineScores) {
+          if (script[line.lineIndex]?.speaker === session.role &&
+              (line.completed ?? line.accuracy >= DEFAULT_AUTO_ADVANCE_THRESHOLD)) {
+            restored.add(line.lineIndex);
+          }
+        }
+      }
+      setPassed(previous => new Set([...restored, ...(previous ?? [])]));
+    }).catch(() => { if (active) setHistoryError(true); });
+    return () => { active = false; };
+  }, [documentId, script]);
 
   // Build voice map when roles are known
   useEffect(() => {
@@ -180,13 +232,57 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
   }, [currentIndex]);
 
   const currentSection = sections[currentIndex] || null;
-  const isUserLine = currentSection?.speaker === selectedRole;
+  const [chunk, setChunk] = useState<number | null>(null);
+  const [chunkPreview, setChunkPreview] = useState(false);
+  const recalling = chunk !== null && !chunkPreview;
+  const [prefix, setPrefix] = useState("");
+  const fullLine = currentSection ? cleanRitualText(currentSection.text) : "";
+  const chunks = useMemo(() => splitLine(fullLine), [fullLine]);
+  // Build steps: A, B, AB, C, BC, D, CD, …
+  const [building, setBuilding] = useState(false);
+  const drillSteps = building ? chunks.length * 2 - 1 : chunks.length;
+  // A single chunk or the pair AB already covers the whole line.
+  const stepCount = drillSteps + (chunks.length > (building ? 2 : 1) ? 1 : 0);
+  const entireLine = chunks.length > 1 && chunk === stepCount - 1;
+  const part = chunk === null ? 0 : building ? Math.ceil(chunk / 2) : chunk;
+  const together = building && chunk !== null && chunk > 0 && chunk % 2 === 0;
+  const firstPart = entireLine ? 0 : together ? part - 1 : part;
+  const target = chunk === null || entireLine ? fullLine : together
+    ? chunks.slice(firstPart, part + 1).join(" ")
+    : chunks[part] ?? fullLine;
+  const resume = chunk === null && currentComparison ? resumePoint(transcript, currentComparison) : null;
 
   // Count how many of the user's lines exist in this ceremony
   const userLineCount = useMemo(() => {
     if (!selectedRole) return 0;
     return sections.filter((s) => s.speaker === selectedRole).length;
   }, [sections, selectedRole]);
+
+  // Coverage counts positions, not attempts: A, B, AB must never credit A or B twice.
+  const [completedLines, setCompletedLines] = useState(() => new Set<number>());
+  const [credited, setCredited] = useState(() => new Set<string>());
+  const totalWords = useMemo(() => sections.reduce((sum, section) =>
+    section.speaker === selectedRole ? sum + wordCount(cleanRitualText(section.text)) : sum, 0),
+    [sections, selectedRole]);
+  const percent = !totalWords ? 0 : credited.size === totalWords ? 100 :
+    Math.min(99.9, Math.round(credited.size * 1000 / totalWords) / 10);
+  const sessionIdRef = useRef("");
+  const [saveError, setSaveError] = useState(false);
+  const wordProgress = (
+    <div className="space-y-2 pb-2">
+      {saveError && <p role="alert">Progress could not be saved on this device.</p>}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm tabular-nums">
+        <span className="text-slate-200">Your words: {credited.size} of {totalWords}</span>
+        <strong className="text-amber-200 text-lg">{percent}%</strong>
+      </div>
+      <div role="progressbar" aria-label="Your words completed" aria-valuenow={percent}
+        aria-valuetext={`${credited.size} of ${totalWords} words · ${percent}%`}
+        className="w-full bg-zinc-800 rounded-full h-2">
+        <div className="bg-amber-500 h-2 rounded-full transition-all duration-300"
+          style={{ width: `${percent}%` }} />
+      </div>
+    </div>
+  );
 
   // Overall accuracy across all user lines
   const overallAccuracy = useMemo(() => {
@@ -195,6 +291,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
     return Math.round(total / lineResults.length);
   }, [lineResults]);
 
+  // Get display name for a role
 
   // Start the rehearsal — begin advancing through sections.
   // IMPORTANT: warmAudioContext() MUST be called here, in the synchronous
@@ -211,13 +308,32 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
     stepCountRef.current = 0;
     maxSessionStepsRef.current = resolveMaxSessionSteps();
     sessionStartRef.current = new Date().toISOString();
+    sessionIdRef.current = crypto.randomUUID();
+    setRevealed(false); setPrefix(""); setChunk(null); setChunkPreview(false);
     setCurrentIndex(0);
     setLineResults([]);
+    setCredited(new Set());
+    setCompletedLines(new Set());
     setRehearsalState("ready");
     stopSpeaking();
     const gen = ++advanceGenRef.current;
     void advanceInternalRef.current?.(0, gen);
   }, []);
+
+  const [lineMode, setLineMode] = useState<"build" | "whole">("build");
+  const beginTurn = useCallback((gen: number) => {
+    if (lineMode !== "whole") {
+      setBuilding(true);
+      setChunk(0);
+      setChunkPreview(true);
+      setRehearsalState("checking");
+      return;
+    }
+    setRehearsalState("listening");
+    setTimeout(() => {
+      if (!cancelledRef.current && gen === advanceGenRef.current) startListeningRef.current();
+    }, 400);
+  }, [lineMode, setBuilding, setChunk, setChunkPreview, setRehearsalState]);
 
   // Internal advance — walks through lines with a generation guard.
   // Only the matching generation is allowed to continue; a new call
@@ -241,6 +357,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
 
     const stale = () => cancelledRef.current || gen !== advanceGenRef.current;
 
+    setRevealed(false); setPrefix(""); setChunk(null); setChunkPreview(false);
     setCurrentIndex(index);
     setTranscript("");
     setCurrentComparison(null);
@@ -259,12 +376,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
     const action = decideLineAction(section, selectedRole);
 
     if (action === "user-turn") {
-      // It's the user's turn — auto-start listening (hands-free)
-      setRehearsalState("listening");
-      // Small delay so the UI updates before mic activates
-      setTimeout(() => {
-        if (!cancelledRef.current) startListeningRef.current();
-      }, 400);
+      beginTurn(gen);
       return;
     } else if (action === "ai-speaks" && section.speaker) {
       // AI reads this line
@@ -316,7 +428,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
         advanceInternalRef.current?.(index + 1, gen);
       }
     }
-  }, [sections, selectedRole]);
+  }, [sections, selectedRole, beginTurn]);
 
   useEffect(() => {
     advanceInternalRef.current = advanceInternal;
@@ -345,12 +457,47 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
   // bumped (meaning external navigation like jumpToLine, Back, Next, or
   // restartRehearsal fired during the beat).
   const submitComparisonResult = useCallback(
-    (result: ComparisonResult) => {
+    (spoken: string) => {
+      const combined = `${prefix} ${spoken}`.trim();
+      const result = compareTexts(combined, target);
+      if (currentSection?.speaker === selectedRole && result.correctWords) {
+        const offset = !firstPart ? 0 : wordCount(chunks.slice(0, firstPart).join(" "));
+        setCredited(previous => {
+          const next = new Set(previous);
+          let position = offset;
+          for (const diff of result.diffs) {
+            if (diff.type === "extra") continue;
+            if (diff.type === "correct" || diff.type === "phonetic_match" || diff.type === "fuzzy_match") {
+              next.add(`${currentIndex}:${position}`);
+            }
+            position++;
+          }
+          return next;
+        });
+      }
+      setTranscript(combined);
       setCurrentComparison(result);
-      setLineResults((prev) => [
-        ...prev,
-        { sectionIndex: currentIndex, accuracy: result.accuracy, comparison: result },
-      ]);
+      if (chunk !== null && chunk + 1 < stepCount) {
+        // A successful recall opens the next study card, not a new recording.
+        if (result.accuracy >= DEFAULT_AUTO_ADVANCE_THRESHOLD && !resumePoint(combined, result)) {
+          sttAttemptRef.current++;
+          setCurrentComparison(null);
+          setTranscript("");
+          setPrefix("");
+          setChunk(chunk + 1);
+          setChunkPreview(true);
+        }
+        setRehearsalState("checking");
+        return;
+      }
+
+      // Only a full recitation counts in history, not the last isolated sentence.
+      if (target === fullLine) {
+        setLineResults((prev) => [
+          ...prev,
+          { sectionIndex: currentIndex, accuracy: result.accuracy, comparison: result },
+        ]);
+      }
 
       const action = planComparisonAction(
         result.accuracy,
@@ -359,7 +506,11 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
         DEFAULT_AUTO_ADVANCE_BEAT_MS,
       );
 
-      if (action.kind === "auto-advance") {
+      if (action.kind === "auto-advance" && !resumePoint(combined, result)) {
+        if (target === fullLine && currentSection?.speaker === selectedRole) {
+          setCompletedLines(previous => new Set(previous).add(currentIndex));
+          setPassed(previous => new Set(previous).add(indices?.[currentIndex] ?? currentIndex));
+        }
         setRehearsalState("auto-advancing");
         const gen = advanceGenRef.current;
         setTimeout(() => {
@@ -371,7 +522,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
         setRehearsalState("checking");
       }
     },
-    [currentIndex, advanceToLine],
+    [currentIndex, advanceToLine, prefix, target, chunk, stepCount, fullLine, currentSection, selectedRole, firstPart, chunks, indices],
   );
 
   // Start listening (voice input) — uses either Web Speech or Whisper engine
@@ -379,61 +530,96 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
     const provider = sttProviderRef.current;
 
     if (provider === "browser" && !isWebSpeechAvailable()) {
+      setCurrentComparison(null);
+      setRehearsalState("checking");
       setSttError("Speech recognition not available. Use Chrome, Edge, or Safari.");
       return;
     }
-    if (provider === "whisper" && !isMediaRecorderAvailable()) {
+    if (provider !== "browser" && !isMediaRecorderAvailable()) {
       setSttError("MediaRecorder not available in this browser.");
       return;
     }
 
+    setCaptionFailed(false);
     setSttError(null);
     setTranscript("");
     transcriptRef.current = "";
 
     try {
-      const engine = provider === "whisper"
+      const engine = provider !== "browser"
         ? createWhisperEngine()
         : createWebSpeechEngine();
 
       engineRef.current = engine;
+      const attempt = ++sttAttemptRef.current;
+      const isStaleAttempt = () => cancelledRef.current || attempt !== sttAttemptRef.current;
 
       engine.onResult = (result) => {
+        if (isStaleAttempt()) return;
         transcriptRef.current = result.transcript;
         setTranscript(result.transcript);
-        if (provider === "whisper" && result.isFinal && currentSection) {
+        if (provider !== "browser" && result.isFinal && result.transcript.trim() && currentSection) {
+          stopCaptions();
           engineRef.current = null;
-          const cleanRef = cleanRitualText(currentSection.text);
-          submitComparisonResult(compareTexts(result.transcript, cleanRef));
+          submitComparisonResult(result.transcript);
+
+          // The final result owns completion; a provider onEnd after it must
+          // not score the same attempt a second time.
+          sttAttemptRef.current += 1;
         }
       };
 
       engine.onError = (error) => {
+        if (isStaleAttempt()) return;
+        stopCaptions();
         setSttError(error);
         setRehearsalState("user-turn");
       };
 
       engine.onEnd = () => {
-        if (provider !== "browser") return;
+        if (isStaleAttempt()) return;
+        stopCaptions();
         engineRef.current = null;
-        if (transcriptRef.current && currentSection) {
-          const cleanRef = cleanRitualText(currentSection.text);
-          submitComparisonResult(compareTexts(transcriptRef.current, cleanRef));
+        if (transcriptRef.current.trim() && currentSection) {
+          submitComparisonResult(transcriptRef.current);
+
         } else {
-          setRehearsalState("user-turn");
+          // Whisper empty completions must reach the explicit retry/type/
+          // skip UI rather than silently starting another recording.
+          setCurrentComparison(null);
+          setRehearsalState(provider !== "browser" ? "checking" : "user-turn");
         }
       };
 
       engine.onSilence = () => {
+        if (isStaleAttempt()) return;
         stopListeningRef.current();
       };
 
       engine.start();
+      if (provider === "hybrid") {
+        // Display only. Whisper owns silence detection, transcriptRef and scoring.
+        try {
+          const captions = createWebSpeechEngine();
+          captionRef.current = captions;
+          const active = () => !isStaleAttempt() && captionRef.current === captions;
+          captions.onResult = result => {
+            if (active()) setTranscript(result.transcript);
+          };
+          captions.onError = captions.onEnd = () => {
+            if (active()) setCaptionFailed(true);
+          };
+          captions.start();
+          if (!captions.isListening()) setCaptionFailed(true);
+        } catch {
+          setCaptionFailed(true);
+        }
+      }
       setRehearsalState("listening");
     } catch (err) {
       setSttError(err instanceof Error ? err.message : "Failed to start speech recognition");
     }
-  }, [currentSection, submitComparisonResult]);
+  }, [currentSection, submitComparisonResult, stopCaptions]);
 
   // Keep ref in sync so advanceToLine can call it without circular deps
   useEffect(() => {
@@ -444,27 +630,37 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
   const stopListening = useCallback(() => {
     const provider = sttProviderRef.current;
 
+    if (provider !== "browser") {
+      // MediaRecorder implementations may invoke onstop synchronously.
+      // Set the intermediate state before stop() so onEnd owns the result.
+      setRehearsalState("transcribing");
+    }
+
     if (engineRef.current) {
+      stopCaptions();
       engineRef.current.stop();
     }
 
-    if (provider === "whisper") {
+    if (provider !== "browser") {
       // Whisper: recording stopped, now waiting for server transcription.
       // The engine's onResult callback will fire once the transcript arrives.
       // We show a "transcribing" spinner in the meantime.
-      setRehearsalState("transcribing");
+      // The completion callback owns the final state.
     } else {
-      // Browser STT: transcript is already available in state
+      // Silence can arrive before React renders the latest recognition result.
       engineRef.current = null;
-      if (transcript && currentSection) {
-        const cleanRef = cleanRitualText(currentSection.text);
-        const result = compareTexts(transcript, cleanRef);
-        submitComparisonResult(result);
+      const captured = transcriptRef.current;
+      if (captured.trim() && currentSection) {
+        // Ignore the subsequent recognition.onend for this scored attempt.
+        sttAttemptRef.current += 1;
+        submitComparisonResult(captured);
+
+
       } else {
         setRehearsalState("checking");
       }
     }
-  }, [transcript, currentSection, submitComparisonResult]);
+  }, [currentSection, submitComparisonResult, stopCaptions]);
 
   useEffect(() => {
     stopListeningRef.current = stopListening;
@@ -473,9 +669,9 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
   // Check typed input
   const handleCheckTyped = useCallback(() => {
     if (transcript && currentSection) {
-      const cleanRef = cleanRitualText(currentSection.text);
-      const result = compareTexts(transcript, cleanRef);
-      submitComparisonResult(result);
+      submitComparisonResult(transcript);
+
+
     }
   }, [transcript, currentSection, submitComparisonResult]);
 
@@ -485,17 +681,51 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
     advanceToLine(currentIndex + 1);
   }, [advanceToLine, currentIndex]);
 
-  // Retry the current line — remove last result and auto-start listening
-  const retryCurrentLine = useCallback(() => {
+  function prepareAttempt(index: number | null, kept = "") {
     stopSpeaking();
+    sttAttemptRef.current++;
+    if (currentComparison && target === fullLine) setLineResults(prev => prev.slice(0, -1));
     setCurrentComparison(null);
     setTranscript("");
-    setLineResults((prev) => prev.slice(0, -1));
+    setRevealed(false);
+    setPrefix(kept);
+    setChunk(index);
+  }
+
+  function retry(index: number | null, kept = "") {
+    prepareAttempt(index, kept);
+    setChunkPreview(false);
+    if (inputMode === "type") {
+      setRehearsalState("user-turn");
+      return;
+    }
     setRehearsalState("listening");
+    const gen = ++advanceGenRef.current;
     setTimeout(() => {
-      if (!cancelledRef.current) startListeningRef.current();
+      if (!cancelledRef.current && gen === advanceGenRef.current) startListeningRef.current();
     }, 400);
-  }, []);
+  }
+
+  function reviewChunk(index: number) {
+    prepareAttempt(index);
+    setChunkPreview(true);
+    setRehearsalState("checking");
+  }
+
+  const primary = "px-4 py-3 rounded-lg font-semibold bg-amber-500 text-zinc-950 hover:bg-amber-400";
+  const secondary = "px-4 py-3 rounded-lg font-medium bg-zinc-700 text-zinc-100 hover:bg-zinc-600";
+  const chunkEntry = chunks.length > 1 && (<>
+    <button className={secondary} onClick={() => { setBuilding(false); reviewChunk(0); }}>Practice in chunks</button>
+    <button className={secondary} onClick={() => { setBuilding(true); reviewChunk(0); }}>Build up the line</button>
+  </>);
+  const chunkControls = chunk !== null && (
+    <div className="drill-nav flex flex-wrap justify-center gap-1.5">
+      {chunk > 0 && <button aria-label="Previous chunk" className={secondary} onClick={() => reviewChunk(chunk - 1)}>‹ Prev</button>}
+      {chunk + 1 < stepCount && <button aria-label="Next chunk" className={secondary} onClick={() => reviewChunk(chunk + 1)}>Next ›</button>}
+      {!building && !entireLine && chunks.length > 1 && <button className={secondary} onClick={() => retry(null)}>Retry whole line</button>}
+      <button className={secondary} onClick={continueAfterCheck}>{building ? "Next line" : "Continue"}</button>
+    </div>
+  );
 
   // Skip user's line (they can't remember)
   const skipLine = useCallback(() => {
@@ -526,23 +756,30 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
   // Stop/cancel the entire rehearsal
   const stopRehearsal = useCallback(() => {
     cancelledRef.current = true;
+    sttAttemptRef.current += 1;
     stopSpeaking();
     if (engineRef.current) {
+      stopCaptions();
       engineRef.current.stop();
       engineRef.current = null;
     }
     releaseSpeechResources();
     setRehearsalState("setup");
+    setRevealed(false); setPrefix(""); setChunk(null); setChunkPreview(false);
     setCurrentIndex(0);
     setTranscript("");
     setCurrentComparison(null);
     setLineResults([]);
+    setCredited(new Set());
+    setCompletedLines(new Set());
     setSttError(null);
-  }, []);
+  }, [stopCaptions]);
 
   // Restart rehearsal
   const restartRehearsal = useCallback(() => {
     setLineResults([]);
+    setCredited(new Set());
+    setCompletedLines(new Set());
     setCurrentComparison(null);
     setTranscript("");
     startRehearsal();
@@ -558,13 +795,16 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
       cancelledRef.current = false;
       stepCountRef.current = 0; // SAFETY-06: reset on explicit Next/Back/line-click
       stopSpeaking();
+      sttAttemptRef.current += 1;
       if (engineRef.current) {
+        stopCaptions();
         engineRef.current.stop();
         engineRef.current = null;
       }
       setTranscript("");
       setCurrentComparison(null);
       setSttError(null);
+    setRevealed(false); setPrefix(""); setChunk(null); setChunkPreview(false);
       setCurrentIndex(index);
 
       const section = sections[index];
@@ -583,10 +823,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
       const action = decideLineAction(section, selectedRole);
 
       if (action === "user-turn") {
-        setRehearsalState("listening");
-        setTimeout(() => {
-          if (!cancelledRef.current) startListeningRef.current();
-        }, 400);
+        beginTurn(gen);
         return;
       }
 
@@ -607,7 +844,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
       // Silent-advance or AI-speaks: continue rehearsal from the next line.
       advanceToLine(index + 1);
     },
-    [sections, advanceToLine, selectedRole],
+    [stopCaptions, sections, advanceToLine, selectedRole, beginTurn],
   );
 
   // Click-to-speak: tap the current line's text to re-hear it (one-shot).
@@ -644,9 +881,11 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
     [rehearsalState, sections],
   );
 
-  // Save session to performance history when rehearsal completes
+  // Upsert one encrypted session as lines pass, even if practice ends early.
+
   useEffect(() => {
-    if (rehearsalState !== "complete" || lineResults.length === 0) return;
+    const checkpoint = rehearsalState === "auto-advancing" && completedLines.has(currentIndex);
+    if ((!checkpoint && rehearsalState !== "complete") || lineResults.length === 0) return;
     if (!documentId) return;
 
     const degree = sections[0]?.degree || "Unknown";
@@ -666,12 +905,12 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
       .slice(0, 10)
       .map(([w]) => w);
 
-    const sessionId = crypto.randomUUID();
+    const sessionId = sessionIdRef.current;
     const session: PracticeSession = {
       id: sessionId,
       documentId,
       documentTitle: documentTitle || "Unknown",
-      mode: "rehearsal",
+      mode: solo ? "solo" : "rehearsal",
       role: selectedRole,
       degree,
       sectionName: null,
@@ -687,29 +926,31 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
       id: `${sessionId}-line-${i}`,
       sessionId,
       sectionName: sections[r.sectionIndex]?.sectionName || "Unknown",
-      lineIndex: r.sectionIndex,
+      lineIndex: indices?.[r.sectionIndex] ?? r.sectionIndex,
       accuracy: r.accuracy,
+      completed: completedLines.has(r.sectionIndex) && r.accuracy >= DEFAULT_AUTO_ADVANCE_THRESHOLD,
       wrongWords: r.comparison.wrongWords,
       missingWords: r.comparison.missingWords,
       troubleSpots: r.comparison.troubleSpots,
       timestamp: new Date().toISOString(),
     }));
 
-    saveSession(session, lineScores).catch(console.error);
-  }, [rehearsalState, lineResults, documentId, documentTitle, sections, selectedRole, overallAccuracy]);
+    saveSession(session, lineScores).then(() => setSaveError(false), () => setSaveError(true));
+  }, [rehearsalState, completedLines, currentIndex, lineResults, documentId, documentTitle, sections, selectedRole, overallAccuracy, solo, indices]);
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
       cancelledRef.current = true;
       if (engineRef.current) {
+        stopCaptions();
         engineRef.current.stop();
       }
       stopSpeaking();
       releaseSpeechResources();
       void allowScreenSleep();
     };
-  }, []);
+  }, [stopCaptions]);
 
   // Keep the screen awake while the rehearsal is live. Covers every
   // active state (AI speaking, user's turn, listening, checking, etc.)
@@ -729,13 +970,14 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
     }
   }, [rehearsalState]);
 
-  // Silent on-mount preload of any lines that lack baked audio. Fires
+  // Only prefetch during full rehearsal. Solo never needs other voices. Fires
   // 2.5s after mount so it doesn't race with a user who immediately
   // starts rehearsing (which would otherwise double-POST the same
   // cache key). preloadGeminiRitual internally skips cache hits, so
   // repeat mounts and Listen/Rehearsal switches are cheap. Errors are
   // swallowed end-to-end.
   useEffect(() => {
+    if (!preload || process.env.NEXT_PUBLIC_LOCAL_GEMINI === "1") return;
     let abortFn: (() => void) | null = null;
     let cancelled = false;
 
@@ -743,7 +985,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
       if (cancelled) return;
       try {
         const gapLines = sections
-          .filter((s) => s.speaker && !s.audio && cleanRitualText(s.text).length > 0)
+          .filter((s) => s.speaker && s.speaker !== selectedRole && !s.audio && cleanRitualText(s.text).length > 0)
           .map((s) => ({
             text: cleanRitualText(s.text),
             role: s.speaker,
@@ -762,7 +1004,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
       window.clearTimeout(timeoutId);
       if (abortFn) abortFn();
     };
-  }, [sections]);
+  }, [sections, preload, selectedRole]);
 
   // ============================================================
   // RENDER
@@ -771,20 +1013,25 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
   // Setup: pick a role
   if (rehearsalState === "setup") {
     return (
-      <div className="space-y-6">
+      <div className="practice-mode space-y-6">
         <div className="bg-zinc-900 rounded-xl border border-zinc-800 p-6">
           <h2 className="text-lg font-semibold text-zinc-200 mb-2">
             Choose Your Role
           </h2>
           <p className="text-sm text-zinc-500 mb-4 max-w-2xl">
-            Select the officer role you want to practice. The AI will read all
-            other parts aloud with distinct voices, and pause when it&apos;s your
-            turn to recite.
+            Choose a role, then rehearse with the other officers or practice just your passages.
           </p>
 
+          {saveError && <p role="alert">Progress could not be saved on this device.</p>}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {availableRoles.map((role) => {
-              const lineCount = sections.filter((s) => s.speaker === role).length;
+              let count = 0, done = 0;
+              script.forEach((line, index) => {
+                if (line.speaker !== role || !cleanRitualText(line.text)) return;
+                count++;
+                if (passed?.has(index)) done++;
+              });
+              const completion = done === count ? 100 : Math.min(99, Math.round(done * 100 / count));
               const Icon = getRoleIcon(role);
               return (
                 <button
@@ -813,13 +1060,17 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
                   </div>
 
                   {/* Text Area */}
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <span className="font-serif font-bold tracking-wider text-lg block">{getRoleDisplayName(role)}</span>
                     <span className="block text-sm text-zinc-400 mt-1 font-mono">
                       {role}
                     </span>
-                    <span className="block text-xs text-zinc-600 mt-1 uppercase tracking-widest font-semibold">
-                      {lineCount} Line{lineCount !== 1 ? "s" : ""}
+                    <span className="block text-sm mt-1 text-amber-200 tabular-nums">
+                      {historyError ? "Saved progress unavailable" : !passed && documentId ? "Loading progress…" :
+                        `${completion}% complete · ${done} of ${count} line${count === 1 ? "" : "s"}`}
+                    </span>
+                    <span aria-hidden="true" className="block rounded-full bg-slate-700 h-1.5 mt-2">
+                      <span className="block rounded-full bg-amber-400 h-full" style={{width: `${completion}%`}} />
                     </span>
                   </div>
                 </button>
@@ -829,10 +1080,36 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
 
           {selectedRole && (
             <div className="mt-6 space-y-4">
+              <div role="group" aria-label="Rehearsal format" className="flex flex-wrap gap-2">
+                {[false, true].map(value => (
+                  <button key={String(value)} type="button" aria-pressed={solo === value} onClick={() => setSolo(value)}
+                    className={`rounded-lg px-4 py-2 font-semibold ${solo === value ? "bg-[#ebc589] text-zinc-950" : "bg-zinc-800 text-zinc-200"}`}>
+                    {value ? "My lines only" : "Full rehearsal"}
+                  </button>
+                ))}
+              </div>
+              <p className="text-sm text-slate-300" aria-live="polite">
+                {solo
+                  ? "Other officers stay silent. Scroll and tap any of your lines during practice."
+                  : "Listen to the other officers and recite your lines when it’s your turn."}
+              </p>
+              <fieldset>
+                <legend className="mb-2 text-sm text-zinc-300">Practice style</legend>
+                <div className="flex flex-wrap gap-2">
+                  {([ ["build", "Build up the line"], ["whole", "Whole line"] ] as const).map(([mode, label]) => (
+                    <button key={mode} type="button" aria-pressed={lineMode === mode} onClick={() => setLineMode(mode)}
+                      className={`rounded-lg px-4 py-2 font-semibold ${lineMode === mode ? "bg-[#ebc589] text-zinc-950" : "bg-zinc-800 text-zinc-200"}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-sm text-zinc-400">{lineMode === "build" ? "Study the cipher first, then recite from memory. Learn each new chunk, then recite it with the one before it. Finish with the entire line." : "Hands-free: the microphone starts automatically with the cipher visible."}</p>
+              </fieldset>
+
               {/* STT engine selector */}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="text-xs text-zinc-500 uppercase tracking-wide">Voice Engine:</span>
-                <div className="flex rounded-lg border border-zinc-700 overflow-hidden">
+                <div className="flex flex-wrap rounded-lg border border-zinc-700 overflow-hidden">
                   <button
                     onClick={() => setSTTProvider("browser")}
                     className={`px-3 py-1.5 text-xs font-medium transition-colors ${sttProvider === "browser"
@@ -843,6 +1120,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
                     Browser
                   </button>
                   <button
+                    disabled={whisperUnavailable}
                     onClick={() => setSTTProvider("whisper")}
                     className={`px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${sttProvider === "whisper"
                       ? "bg-amber-600 text-white"
@@ -851,25 +1129,34 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
                   >
                     Whisper (Groq)
                   </button>
+                  <button type="button" disabled={whisperUnavailable} aria-pressed={sttProvider === "hybrid"}
+                    onClick={() => setSTTProvider("hybrid")}
+                    className={`px-3 py-1.5 text-xs font-medium ${sttProvider === "hybrid" ? "bg-amber-600 text-white" : "bg-zinc-800 text-zinc-200"}`}>
+                    Hybrid
+                  </button>
                 </div>
                 <span className="text-xs text-zinc-600 basis-full md:basis-auto">
-                  {sttProvider === "whisper"
-                    ? "Higher accuracy, Masonic vocabulary hints"
-                    : "Free, real-time, browser-native"}
+                  {whisperUnavailable ? "Whisper is unavailable in this preview. Browser recognition may send audio to your browser’s speech service."
+                    : sttProvider === "hybrid"
+                    ? "Live captions may send audio to your browser’s speech service. Groq receives the recording for Whisper scoring. Charges may apply."
+                    : sttProvider === "whisper"
+                    ? "Whisper sends recordings to Groq for transcription. Usage charges may apply."
+                    : "Browser recognition may send audio to your browser’s speech service."}
                 </span>
               </div>
 
               <div className="flex items-center gap-4">
                 <button
+                  disabled={sections.length === 0}
                   onClick={startRehearsal}
-                  className="px-8 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-semibold transition-colors flex items-center gap-2"
+                  className="disabled:opacity-40 px-8 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-semibold transition-colors flex items-center gap-2"
                 >
                   <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
                     <path d="M8 5v14l11-7z" />
                   </svg>
                   Start Rehearsal
                 </button>
-                {!isTTSAvailable() && (
+                {!solo && !isTTSAvailable() && (
                   <p className="text-xs text-red-400">
                     Text-to-speech is not available in this browser. AI lines will be shown but not spoken.
                   </p>
@@ -896,6 +1183,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
             ({getRoleDisplayName(selectedRole!)}).
           </p>
 
+          {wordProgress}
           {/* Overall score */}
           <div className="grid grid-cols-3 gap-4 mb-6">
             <div className="bg-zinc-800 rounded-lg p-4 text-center">
@@ -978,7 +1266,8 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
 
   // Active rehearsal (ai-speaking, user-turn, listening, transcribing, checking)
   return (
-    <div className="practice-mode space-y-4">
+    <div className="practice-mode active-drill space-y-2">
+      {/* TTS fallback toast */}
       {ttsToast && (
         <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 flex items-center justify-between">
           <p className="text-amber-400 text-xs">{ttsToast}</p>
@@ -993,10 +1282,10 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
         </div>
       )}
       {/* Header bar */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-zinc-200">
-            Rehearsal — <span className="text-amber-400">{getRoleDisplayName(selectedRole || "")}</span>
+            {solo ? "My lines only" : "Rehearsal"} — <span className="text-amber-400">{getRoleDisplayName(selectedRole || "")}</span>
           </h2>
           <p className="text-xs text-zinc-500">
             Line {currentIndex + 1} of {sections.length} &middot;{" "}
@@ -1005,55 +1294,67 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
         </div>
         <button
           onClick={stopRehearsal}
-          className="px-4 py-2 bg-zinc-700 hover:bg-zinc-600 text-zinc-300 rounded-lg text-sm transition-colors"
+          className="shrink-0 whitespace-nowrap min-h-11 px-4 py-2 bg-zinc-700 hover:bg-zinc-600 text-zinc-300 rounded-lg text-sm transition-colors"
         >
           Stop
         </button>
       </div>
 
-      {/* Progress bar */}
-      <div className="w-full bg-zinc-800 rounded-full h-2">
-        <div
-          className="bg-amber-500 h-2 rounded-full transition-all duration-300"
-          style={{ width: `${((currentIndex + 1) / sections.length) * 100}%` }}
-        />
-      </div>
+      {wordProgress}
 
+      {!recalling && currentSection?.speaker === selectedRole && (
+        <button type="button" onClick={() => setRevealed(value => !value)}
+          className="min-h-11 rounded-lg bg-zinc-800 px-4 py-2 text-sm font-semibold text-amber-200 hover:bg-zinc-700">
+          {revealed ? (codedCue(currentSection) ? "Show cipher" : "Hide words") : "Reveal words"}
+        </button>
+      )}
+      {leadIn && (
+        <div className="text-sm text-slate-300">
+          <span className="text-[#ebc589]">Silent cue · {leadIn.speaker}: </span>
+          <span>{codedCue(leadIn) || "No coded cue"}</span>
+        </div>
+      )}
       {/* Script view — simple scrollable list */}
       <div
         ref={scriptContainerRef}
-        className="script-panel bg-zinc-900 rounded-xl border border-zinc-800 p-4 max-h-60 overflow-y-auto"
+        className="script-panel bg-zinc-900 rounded-xl border border-zinc-800 p-3 overflow-y-auto"
       >
         {sections.map((section, i) => {
           const isPast = i < currentIndex;
           const isCurrent = i === currentIndex;
-          const isSpeaking = isCurrent && isRehearsalLineSpeaking(rehearsalState);
           const isUserSection = section.speaker === selectedRole;
+          const completed = isUserSection && completedLines.has(i);
           const gavels = section.gavels > 0 ? section.gavels : countGavelMarks(section.text);
           const cleanText = cleanRitualText(section.text);
-          const displayText = section.cipherText || cleanText;
+          const cue = isUserSection && !recalling ? codedCue(section) : null;
+          const displayText = isUserSection
+            ? (isCurrent && revealed && !recalling ? target : cue && isCurrent && chunk !== null && !entireLine ? chunkCue(cue, chunks.slice(), part, together) : cue)
+            : section.cipherText || cleanText;
 
           // Auto-advance visual: when the user just recited a line with
           // accuracy >= threshold, render a green highlight + checkmark for
           // the brief beat before advancing to the next line. This replaces
           // the amber "your turn" highlight for this specific transition.
           const isAutoAdvancing = isCurrent && rehearsalState === "auto-advancing";
+          const isSpeaking = isCurrent && isRehearsalLineSpeaking(rehearsalState);
 
           return (
             <div
               key={section.id}
               id={`rehearsal-line-${i}`}
+              data-completed={completed || undefined}
+              aria-current={isCurrent ? "step" : undefined}
               onClick={() => !isCurrent && jumpToLine(i)}
               className={`
                 script-line flex gap-3 px-3 py-2 rounded-lg mb-1 transition-all
                 ${!isCurrent ? "cursor-pointer hover:bg-white/5" : ""}
+                ${isPast && !completed ? "opacity-30" : ""}
                 ${isCurrent && !isAutoAdvancing ? "active-speaker" : ""}
                 ${isSpeaking ? "now-speaking" : ""}
-                ${isPast ? "opacity-30" : ""}
                 ${isAutoAdvancing ? "bg-green-500/15 border border-green-500/40" : ""}
                 ${isCurrent && !isAutoAdvancing && isUserSection ? "bg-amber-500/10 border border-amber-500/30" : ""}
                 ${isCurrent && !isAutoAdvancing && !isUserSection ? "bg-blue-500/10 border border-blue-500/20" : ""}
-                ${!isCurrent && !isPast ? "opacity-60" : ""}
+                ${!isCurrent && !isPast && !completed ? "opacity-60" : ""}
               `}
             >
               <span
@@ -1069,6 +1370,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
                   <span className="flex flex-col items-end leading-tight">
                     <span className="speaker-name">{getRoleDisplayName(section.speaker)}</span>
                     <span className="speaker-abbrev">{section.speaker}</span>
+                    {completed && <span className="line-complete-label">✓ Complete</span>}
                   </span>
                 ) : "---"}
               </span>
@@ -1099,8 +1401,15 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
                     </svg>
                   </span>
                 )}
-                {isCurrent && isUserSection && !isAutoAdvancing && rehearsalState !== "checking" ? (
-                  <span className="italic text-amber-400/70">[ Your line — recite from memory ]</span>
+                {isUserSection ? (
+                  <span className={isCurrent ? "text-lg font-medium leading-relaxed" : ""}>
+                    {isCurrent && recalling ? (
+                      <span className="inline-flex flex-wrap items-center gap-3">
+                        <span aria-hidden="true" className="select-none blur-sm opacity-60">•••• ••••• ••• ••••••</span>
+                        <span className="text-sm text-amber-200">Cipher hidden</span>
+                      </span>
+                    ) : displayText || (!recalling ? "No coded words for this line — recite from memory." : "[ Your line — recite from memory ]")}
+                  </span>
                 ) : displayText ? (
                   <span
                     className={`inline rounded transition-colors ${isCurrent ? "cursor-pointer hover:bg-white/5" : ""}`}
@@ -1119,7 +1428,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
       </div>
 
       {/* Active area */}
-      <div className="bg-zinc-900 rounded-xl border border-zinc-800 p-6">
+      <div className="bg-zinc-900 rounded-xl border border-zinc-800 drill-controls p-2 sm:p-3" role="group" aria-label="Practice controls">
         {/* AI speaking */}
         {rehearsalState === "ai-speaking" && currentSection && (
           <div className="text-center space-y-4">
@@ -1173,8 +1482,8 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
               </span>
               <p className="text-zinc-400 text-sm">
                 {inputMode === "voice"
-                  ? "Mic activating — recite your line from memory..."
-                  : "Recite your line from memory. You can speak or type."}
+                  ? "Mic activating — recite your line..."
+                  : "Recite your line. You can speak or type."}
               </p>
             </div>
 
@@ -1217,7 +1526,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
                 <textarea
                   value={transcript}
                   onChange={(e) => setTranscript(e.target.value)}
-                  placeholder="Type your line from memory..."
+                  placeholder={!recalling ? "Type your line..." : "Type your line from memory..."}
                   className="w-full h-24 px-4 py-3 bg-zinc-800 border border-zinc-700 rounded-lg text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500 resize-none"
                   autoFocus
                 />
@@ -1235,7 +1544,7 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
 
         {/* Listening */}
         {rehearsalState === "listening" && (
-          <div className="space-y-4">
+          <div className="space-y-1">
             <div className="flex items-center justify-center gap-3 text-amber-400">
               <div className="flex gap-1">
                 <div className="w-1.5 h-6 bg-amber-500 rounded-full animate-bounce" style={{ animationDelay: "0ms" }} />
@@ -1249,14 +1558,17 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
               </span>
             </div>
             <p className="text-xs text-zinc-500 text-center">
-              Will auto-submit after 3 seconds of silence
+              Auto-stops after silence
             </p>
 
-            {transcript && (
+            {sttProvider !== "whisper" ? (
               <div className="p-4 bg-zinc-800/50 rounded-lg border border-zinc-700">
-                <p className="text-zinc-300 text-sm italic">{transcript}</p>
+                <p className="text-xs text-amber-200 mb-1">Live transcript</p>
+                <p aria-label="Live transcript" className="text-lg leading-relaxed text-zinc-100 break-words">
+                  {captionFailed ? "Live captions unavailable. Whisper is still recording." : transcript || "Waiting for speech…"}
+                </p>
               </div>
-            )}
+            ) : <p className="text-center text-sm text-zinc-300">Whisper transcribes after you stop. Choose Browser for live words.</p>}
 
             <div className="flex flex-col items-center gap-2">
               <button
@@ -1268,11 +1580,6 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
                 </svg>
                 Done Speaking
               </button>
-              {sttProvider === "whisper" && (
-                <p className="text-xs text-zinc-500">
-                  Auto-stops when you go silent, or tap the button above
-                </p>
-              )}
             </div>
           </div>
         )}
@@ -1295,62 +1602,87 @@ export default function RehearsalMode({ sections, documentId, documentTitle }: R
           </div>
         )}
 
-        {/* Checking — showing accuracy */}
+        {chunk !== null && <div className="flex flex-wrap justify-center gap-x-3 text-sm text-amber-200" aria-live="polite">
+          <span>
+          {entireLine ? `Step ${stepCount} of ${stepCount} · Entire line` : building ? `Step ${chunk + 1} of ${stepCount} · ${together ? `Chunks ${firstPart + 1}–${part + 1} together` : `Learn chunk ${part + 1}`}`
+            : `Chunk ${chunk + 1} of ${chunks.length}`}
+          </span>
+          {chunkPreview && rehearsalState === "checking" && !currentComparison && <span className="text-zinc-300">{target.split(/\s+/).length} words</span>}
+        </div>}
+        {prefix && rehearsalState === "listening" && <p className="text-center">Continue after “{prefix.split(" ").slice(-4).join(" ")}”</p>}
         {rehearsalState === "checking" && currentSection && (
           <div className="space-y-4">
-            {currentComparison ? (
+            {chunk !== null && !currentComparison && chunkPreview ? (
+              <div className="text-center space-y-1.5">
+                <div className="drill-actions flex justify-center gap-1.5">
+                  <button className={primary} onClick={() => retry(chunk)}>{entireLine ? "Practice entire line" : together ? "Practice together" : "Practice this chunk"}</button>
+                  {building && chunk === 0 && chunks.length > 1 && (
+                    <button type="button" aria-label="Jump to entire line" className="min-h-11 rounded-lg border border-amber-300/50 px-4 py-2 font-semibold text-amber-200 hover:bg-amber-300/10"
+                      onClick={() => reviewChunk(stepCount - 1)}>
+                      Entire line
+                    </button>
+                  )}
+                </div>
+                {chunkControls}
+              </div>
+            ) : currentComparison ? (
               <>
-                <DiffDisplay result={currentComparison} />
+                {chunk === null ? <DiffDisplay result={currentComparison} /> : (
+                  <p className="text-center text-amber-200">{currentComparison.accuracy}% accurate</p>
+                )}
 
                 {/* Show reference text if they got it wrong */}
                 {currentComparison.accuracy < 100 && (
                   <div className="p-3 bg-zinc-800/50 rounded-lg border border-zinc-700">
-                    <p className="text-xs text-zinc-500 mb-1">Correct text:</p>
-                    <p className="text-sm text-zinc-300">
-                      {cleanRitualText(currentSection.text)}
-                    </p>
+                    <p className="text-xs text-zinc-400 mb-1">{chunk === null || entireLine ? "Correct text:" : together ? "This step:" : "This chunk:"}</p>
+                    <ReferenceFeedback text={target} result={currentComparison} />
                   </div>
                 )}
 
-                <div className="flex justify-center gap-3">
-                  <button
-                    onClick={retryCurrentLine}
-                    className="px-6 py-3 bg-zinc-700 hover:bg-zinc-600 text-zinc-200 rounded-lg font-semibold transition-colors flex items-center gap-2"
-                  >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                    </svg>
-                    Retry Line
-                  </button>
-                  <button
-                    onClick={continueAfterCheck}
-                    className="px-8 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-semibold transition-colors flex items-center gap-2"
-                  >
-                    Continue
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-                    </svg>
-                  </button>
+                {resume && <p className="text-center text-amber-200">Resume at: {normalize(target).split(/\s+/).slice(resume.offset, resume.offset + 5).join(" ")}</p>}
+                <div className="flex flex-wrap justify-center gap-2">
+                  {resume && <button className={primary} onClick={() => retry(chunk, resume.prefix)}>Pick up where I stopped</button>}
+                  {chunk === null ? (<>
+                    <button className={secondary} onClick={() => retry(null)}>Retry whole line</button>
+                    {chunkEntry}
+                    <button className={secondary} onClick={continueAfterCheck}>Continue</button>
+                  </>) : <button className={primary} onClick={() => retry(chunk)}>{entireLine ? "Retry whole line" : together ? "Repeat together" : "Repeat chunk"}</button>}
                 </div>
+                {chunk !== null && chunkControls}
+
               </>
             ) : (
               <div className="text-center">
                 <p className="text-zinc-400 text-sm mb-4">
                   No recitation captured. Try again or skip this line.
                 </p>
-                <div className="flex justify-center gap-3">
+                {chunk !== null && !sttError && <p className="text-lg leading-relaxed mb-4">{target}</p>}
+                {chunk === null ? chunkEntry : chunkControls}
+                <div className="mt-2 flex flex-wrap justify-center gap-1.5">
                   <button
-                    onClick={() => setRehearsalState("user-turn")}
+                    onClick={startListening}
                     className="px-6 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-medium transition-colors"
                   >
                     Try Again
                   </button>
                   <button
-                    onClick={continueAfterCheck}
+                    onClick={() => {
+                      setInputMode("type");
+                      setTranscript("");
+                      setRehearsalState("user-turn");
+                    }}
                     className="px-6 py-3 bg-zinc-700 hover:bg-zinc-600 text-zinc-200 rounded-lg font-medium transition-colors"
                   >
-                    Skip
+                    Type Instead
                   </button>
+                  {chunk === null && (
+                    <button
+                      onClick={continueAfterCheck}
+                      className="px-6 py-3 bg-zinc-700 hover:bg-zinc-600 text-zinc-200 rounded-lg font-medium transition-colors"
+                    >
+                      Skip
+                    </button>
+                  )}
                 </div>
               </div>
             )}

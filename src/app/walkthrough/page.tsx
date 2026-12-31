@@ -78,7 +78,7 @@ export default function WalkthroughPage() {
               </div>
               <div>
                 <p className="text-green-300 font-semibold text-sm">Encrypted Local Storage</p>
-                <p className="text-green-400/60 text-xs">Your ritual text is AES-256 encrypted and never leaves your device</p>
+                <p className="text-green-400/60 text-xs">Ritual document fields are encrypted locally. Cloud speech features can send text or audio to providers.</p>
               </div>
             </div>
           </div>
@@ -105,10 +105,9 @@ export default function WalkthroughPage() {
 
         {/* External services */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <ServiceCard label="Voxtral (Mistral)" desc="Voice cloning TTS" color="purple" />
           <ServiceCard label="Deepgram Aura-2" desc="Fast TTS voices" color="blue" />
           <ServiceCard label="Groq Whisper" desc="Speech-to-text" color="green" />
-          <ServiceCard label="Claude Haiku" desc="AI feedback" color="amber" />
+          <ServiceCard label="Gemini" desc="Cloud TTS fallback" color="amber" />
         </div>
       </Section>
 
@@ -147,7 +146,7 @@ export default function WalkthroughPage() {
             icon="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"
             color="green"
             title="Re-encrypted & stored locally"
-            desc="Cipher text and plain text are encrypted into separate fields with AES-256-GCM and stored in IndexedDB. They never cross contexts — cipher is for display, plain is for AI and comparison."
+            desc="Cipher text and plain text are encrypted into separate fields with AES-256-GCM and stored in IndexedDB. Cipher is for display; plain text is used for local comparison and speech playback."
           />
         </div>
       </Section>
@@ -313,7 +312,7 @@ export default function WalkthroughPage() {
       {/* ================================================================ */}
       {/* 7. VOICE AI (TTS)                                                */}
       {/* ================================================================ */}
-      <Section id="tts" title="Voice AI (Text-to-Speech)" subtitle="Six voice engines with custom voice cloning and unique voices per officer">
+      <Section id="tts" title="Voice AI (Text-to-Speech)" subtitle="Distinct standard voices for officer roles">
         <div className="max-w-2xl mx-auto">
           {/* Entry point */}
           <div className="flex justify-center mb-2">
@@ -334,28 +333,13 @@ export default function WalkthroughPage() {
 
           <DownArrow />
 
-          {/* Six engines in 2 rows */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <EngineCard
-              title="Voxtral (Mistral)"
-              subtitle="Voice cloning, half-cost"
-              color="purple"
-              icon="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z"
-              points={["Clone any voice from 3-10s audio", "Recordings stored locally", "ref_audio sent with each request", "~$0.016 / 1K characters"]}
-            />
             <EngineCard
               title="Deepgram Aura-2"
               subtitle="Fast, natural voices"
               color="blue"
               icon="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z"
               points={["7 distinct male voices", "Zeus, Orion, Arcas, etc.", "Low latency streaming", "API key stays on server"]}
-            />
-            <EngineCard
-              title="ElevenLabs"
-              subtitle="Premium, ultra-realistic"
-              color="purple"
-              icon="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z"
-              points={["10 distinct male voices", "Human-like quality", "Unique voice per role", "Premium cloud service"]}
             />
             <EngineCard
               title="Google Cloud"
@@ -443,17 +427,17 @@ export default function WalkthroughPage() {
                 </svg>
               </div>
               <div>
-                <p className="text-green-300 font-semibold">Stays on your device</p>
-                <p className="text-green-400/50 text-xs">Never transmitted anywhere</p>
+                <p className="text-green-300 font-semibold">Stored on your device</p>
+                <p className="text-green-400/50 text-xs">Local storage does not make every speech feature offline</p>
               </div>
             </div>
             <ul className="space-y-3">
               <PrivacyItem color="green" text="Ritual cipher + plain text (AES-256, separate fields)" />
               <PrivacyItem color="green" text="Encryption key" />
-              <PrivacyItem color="green" text="Practice scores & history" />
-              <PrivacyItem color="green" text="Voice recordings for cloning (IndexedDB)" />
+              <PrivacyItem color="amber" text="Active practice history is encrypted; retained legacy history remains unencrypted until separately approved cleanup" />
               <PrivacyItem color="green" text="Voice engine preference" />
-              <PrivacyItem color="green" text="Browser speech recognition" />
+              <PrivacyItem color="green" text="Rehearsal scoring uses on-device text comparison, not an AI coaching endpoint" />
+              <PrivacyItem color="amber" text="The encryption key is stored alongside document data; this does not protect against malicious same-origin scripts or browser extensions" />
             </ul>
           </div>
 
@@ -471,15 +455,15 @@ export default function WalkthroughPage() {
               </div>
             </div>
             <ul className="space-y-3">
-              <PrivacyItem color="amber" text="Claude Haiku: plain text for rehearsal feedback" />
+              <PrivacyItem color="amber" text="Gemini: line text for cloud TTS when baked audio is unavailable" />
+              <PrivacyItem color="amber" text="Browser speech recognition may use the browser vendor's servers; offline processing is not guaranteed" />
               <PrivacyItem color="amber" text="Groq Whisper: audio for speech-to-text" />
-              <PrivacyItem color="amber" text="Voxtral: line text + voice recording for TTS" />
-              <PrivacyItem color="amber" text="Deepgram / ElevenLabs / Google: line text for TTS" />
+              <PrivacyItem color="amber" text="Deepgram / Google: line text for TTS" />
             </ul>
             <div className="mt-4 pt-4 border-t border-amber-500/10">
               <ul className="space-y-2">
                 <PrivacyItem color="green" text="API keys stay on the server (never in your browser)" />
-                <PrivacyItem color="green" text="Anthropic does not train on API data" />
+                <PrivacyItem color="amber" text="Review the selected provider's data policies before using cloud speech features" />
               </ul>
             </div>
           </div>

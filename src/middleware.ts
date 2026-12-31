@@ -56,6 +56,27 @@ export async function middleware(request: NextRequest) {
   }
 
   // API route protection (existing).
+  // Cron authentication is enforced by the route itself. Keep this exact
+  // path outside browser/session and API client-auth gates so Vercel cron
+  // requests can reach the bearer check below.
+  if (pathname === "/api/cron/spend-alert") {
+    return NextResponse.next();
+  }
+
+  // Missing auth is permitted only for secret-free local development/tests.
+  // A present but invalid secret must never silently switch authentication off.
+  // Keep the independently authenticated cron endpoint above reachable.
+  const authConfigured = isAuthConfigured();
+  if (
+    !authConfigured &&
+    (process.env.NODE_ENV === "production" || !!process.env.JWT_SECRET)
+  ) {
+    return NextResponse.json(
+      { error: "auth_unavailable" },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
   if (pathname.startsWith("/api/")) {
     const origin = request.headers.get("origin");
 
@@ -76,8 +97,8 @@ export async function middleware(request: NextRequest) {
       });
     }
 
-    // Shared-secret check for /api/* (skip /api/auth/*). If unset server-side,
-    // skip (dev / misconfigured deploy stays functional).
+    // Optional shared-secret check for /api/* (skip /api/auth/*). The JWT
+    // gate is independent; unsetting this never disables production auth.
     if (!pathname.startsWith("/api/auth/")) {
       const expected = process.env.RITUAL_CLIENT_SECRET;
       if (expected) {
@@ -95,8 +116,8 @@ export async function middleware(request: NextRequest) {
     // (except /api/auth/*). Defense in depth — each paid-route handler also
     // re-verifies via src/lib/paid-route-guard.ts#applyPaidRouteGuards, so a
     // future Next.js middleware-skip quirk cannot bypass paid-route auth.
-    // Skipped entirely when JWT_SECRET is unset (local dev / misconfigured
-    // deploy stays open) and when the shared-secret check is gated off.
+    // Skipped only for secret-free non-production use. Invalid production
+    // authentication configuration has already failed closed above.
     if (
       isAuthConfigured() &&
       !pathname.startsWith("/api/auth/") &&
@@ -125,21 +146,18 @@ export async function middleware(request: NextRequest) {
       );
     }
 
-    // Pass through with CORS headers if origin allowed.
-    if (origin) {
+    // API credentials above are sufficient whether or not a caller sends
+    // Origin. Never fall through to the browser page's session-cookie gate.
+    // /api/auth/* routes retain their own bootstrap/session validation.
+    if (!pathname.startsWith("/api/auth/")) {
       const res = NextResponse.next();
-      res.headers.set("Access-Control-Allow-Origin", origin);
-      // Fall through to pilot auth check below for /api/auth/* or leave
-      // this response as the final one for other API paths.
-      if (!pathname.startsWith("/api/auth/")) {
-        return res;
-      }
+      if (origin) res.headers.set("Access-Control-Allow-Origin", origin);
+      return res;
     }
   }
 
-  // Pilot auth gate. Only active when JWT_SECRET is configured; this way
-  // local dev (without secrets set) stays open and the middleware is a
-  // no-op. In production on Vercel, JWT_SECRET is set and the gate is on.
+  // Pilot page gate. Secret-free non-production use stays open; invalid
+  // production authentication configuration has already failed closed above.
   if (isAuthConfigured() && !isPilotPublicPath(pathname)) {
     const cookie = request.cookies.get(SESSION_COOKIE_NAME)?.value;
     const session = await verifySessionToken(cookie);

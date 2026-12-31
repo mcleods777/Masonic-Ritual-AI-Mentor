@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Cinzel, Lato } from "next/font/google";
 import "./globals.css";
+import "./lodge.css";
 import Navigation from "@/components/Navigation";
 import PilotBanner from "@/components/PilotBanner";
 import DegradedModeBanner from "@/components/DegradedModeBanner";

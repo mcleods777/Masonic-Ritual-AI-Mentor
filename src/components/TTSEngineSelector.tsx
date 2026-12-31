@@ -7,7 +7,7 @@ import {
   stopSpeaking,
   type TTSEngineName,
 } from "@/lib/text-to-speech";
-import { fetchEngineAvailability, hasLocalVoices } from "@/lib/tts-cloud";
+import { fetchEngineAvailability } from "@/lib/tts-cloud";
 
 interface EngineOption {
   value: TTSEngineName;
@@ -20,11 +20,6 @@ const ENGINE_OPTIONS: EngineOption[] = [
     value: "gemini",
     label: "Gemini 3.1 Flash TTS",
     description: "Expressive — directs delivery with audio tags",
-  },
-  {
-    value: "voxtral",
-    label: "Voxtral (Mistral)",
-    description: "Voice cloning — default",
   },
   {
     value: "deepgram",
@@ -46,35 +41,25 @@ const ENGINE_OPTIONS: EngineOption[] = [
     label: "Browser",
     description: "Built-in — free, works offline",
   },
-  // ElevenLabs kept in codebase but hidden from dropdown until subscription renews
-  // {
-  //   value: "elevenlabs",
-  //   label: "ElevenLabs",
-  //   description: "Premium — natural, human-like",
-  // },
 ];
 
 /**
  * Compact TTS engine selector.
- * Shows a dropdown to switch between Browser / ElevenLabs / Google Cloud TTS.
  * Cloud engines that aren't configured (no API key) are still shown but
  * marked as unavailable.
  */
 export default function TTSEngineSelector() {
   const [selected, setSelected] = useState<TTSEngineName>(() => {
-    if (typeof window === "undefined") return "voxtral";
+    if (typeof window === "undefined") return "gemini";
     return getTTSEngine();
   });
   const [availability, setAvailability] = useState<{
-    elevenlabs: boolean;
     google: boolean;
     deepgram: boolean;
     kokoro: boolean;
-    voxtral: boolean;
     gemini: boolean;
-  }>({ elevenlabs: false, google: false, deepgram: false, kokoro: false, voxtral: false, gemini: false });
+  }>({ google: false, deepgram: false, kokoro: false, gemini: false });
   const [loaded, setLoaded] = useState(false);
-  const [voxtralWarning, setVoxtralWarning] = useState(false);
 
   // Load server availability
   useEffect(() => {
@@ -89,14 +74,6 @@ export default function TTSEngineSelector() {
       const engine = e.target.value as TTSEngineName;
       stopSpeaking();
 
-      // Warn if selecting Voxtral without recorded voices
-      if (engine === "voxtral") {
-        const hasVoices = await hasLocalVoices();
-        setVoxtralWarning(!hasVoices);
-      } else {
-        setVoxtralWarning(false);
-      }
-
       setTTSEngine(engine);
       setSelected(engine);
     },
@@ -105,11 +82,9 @@ export default function TTSEngineSelector() {
 
   const isAvailable = (engine: TTSEngineName): boolean => {
     if (engine === "browser") return true;
-    if (engine === "elevenlabs") return availability.elevenlabs;
     if (engine === "google-cloud") return availability.google;
     if (engine === "deepgram") return availability.deepgram;
     if (engine === "kokoro") return availability.kokoro;
-    if (engine === "voxtral") return availability.voxtral;
     if (engine === "gemini") return availability.gemini;
     return false;
   };
@@ -157,14 +132,6 @@ export default function TTSEngineSelector() {
           );
         })}
       </select>
-      {voxtralWarning && (
-        <a
-          href="/voices"
-          className="text-amber-400 text-xs hover:text-amber-300 transition-colors whitespace-nowrap"
-        >
-          Record a voice first
-        </a>
-      )}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import {
   VOICES_STORE,
   AUDIO_CACHE_STORE,
   FEEDBACK_TRACES_STORE,
+  ENCRYPTED_HISTORY_STORE,
 } from "../idb-schema";
 
 const ALL_STORES = [
@@ -18,6 +19,7 @@ const ALL_STORES = [
   VOICES_STORE,
   AUDIO_CACHE_STORE,
   FEEDBACK_TRACES_STORE,
+  ENCRYPTED_HISTORY_STORE,
 ];
 
 function deleteDatabase(name: string): Promise<void> {
@@ -29,11 +31,11 @@ function deleteDatabase(name: string): Promise<void> {
   });
 }
 
-/** Hand-rolled v4 schema, replicating current main's storage.ts/voice-storage.ts
+/** Hand-rolled v5 schema, replicating current main's storage.ts/voice-storage.ts
  * onupgradeneeded exactly (pre-idb-schema.ts extraction), for the migration test. */
-function openLegacyV4Database(): Promise<IDBDatabase> {
+function openLegacyV5Database(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 4);
+    const request = indexedDB.open(DB_NAME, 5);
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve(request.result);
     request.onupgradeneeded = (event) => {
@@ -56,6 +58,12 @@ function openLegacyV4Database(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains("audioCache")) {
         const cacheStore = db.createObjectStore("audioCache", { keyPath: "key" });
         cacheStore.createIndex("createdAt", "createdAt", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("feedbackTraces")) {
+        const feedbackStore = db.createObjectStore("feedbackTraces", { keyPath: "id" });
+        feedbackStore.createIndex("documentId", "documentId", { unique: false });
+        feedbackStore.createIndex("timestamp", "timestamp", { unique: false });
+        feedbackStore.createIndex("variantId", "variantId", { unique: false });
       }
     };
   });
@@ -107,11 +115,11 @@ describe("idb-schema openDB — dual-open invariant", () => {
   });
 });
 
-describe("idb-schema openDB — v4 to v5 migration preserves existing data", () => {
+describe("idb-schema openDB — v5 to v6 migration preserves existing data", () => {
   it("preserves seeded documents and voices records and adds feedbackTraces on upgrade", async () => {
-    // Seed a v4 database with one record in `documents` and one in `voices`.
-    const legacyDb = await openLegacyV4Database();
-    expect(legacyDb.objectStoreNames.contains("feedbackTraces")).toBe(false);
+    // Seed a v5 database with one record in `documents` and one in `voices`.
+    const legacyDb = await openLegacyV5Database();
+    expect(legacyDb.objectStoreNames.contains("encryptedHistory")).toBe(false);
 
     await putRecord(legacyDb, "documents", {
       id: "doc-1",
@@ -128,9 +136,13 @@ describe("idb-schema openDB — v4 to v5 migration preserves existing data", () 
       duration: 3,
       createdAt: 12345,
     });
+    await putRecord(legacyDb, "feedbackTraces", {
+      id: "trace-1", documentId: "doc-1", sectionId: "section-1", lineId: "line-1",
+      variantId: "v1", promptHash: "p", completionHash: "c", timestamp: 123,
+    });
     legacyDb.close();
 
-    // Upgrade to v5 via idb-schema's openDB().
+    // Upgrade to v6 via idb-schema's openDB().
     const upgradedDb = await openDB();
 
     for (const store of ALL_STORES) {

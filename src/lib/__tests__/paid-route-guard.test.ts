@@ -209,7 +209,7 @@ describe("applyPaidRouteGuards", () => {
 
     it("per-route bucket structure: per-user aggregate is shared across routes + per-user independence holds", async () => {
       // (A) aggregate per-user cap across routes — 60 tts:gemini then 1
-      // tts:elevenlabs from the same user → 429 on the 61st.
+      // tts:google from the same user → 429 on the 61st.
       const subA = "userforagg111111";
       for (let i = 0; i < 60; i++) {
         const r = await applyPaidRouteGuards(
@@ -220,7 +220,7 @@ describe("applyPaidRouteGuards", () => {
       }
       const blocked = await applyPaidRouteGuards(
         await makeAuthedRequest({ hashedUser: subA }),
-        { routeName: "tts:elevenlabs" },
+        { routeName: "tts:google" },
       );
       expect(blocked.kind).toBe("deny");
       if (blocked.kind !== "deny") return;
@@ -275,11 +275,9 @@ describe("applyPaidRouteGuards", () => {
     it("accepts every PaidRouteName variant without throwing when a valid Bearer is present", async () => {
       const routes: PaidRouteName[] = [
         "tts:gemini",
-        "tts:elevenlabs",
         "tts:google",
         "tts:deepgram",
         "tts:kokoro",
-        "tts:voxtral",
         "tts:engines",
         "transcribe",
         "feedback",

@@ -21,9 +21,9 @@ export function getRoleDisplayName(role: string): string {
 
 export function isListenLineSpeaking(
   playState: ListenPlayState,
-  failedLineIndex?: number | null,
+  failedLineIndex: number | null,
 ): boolean {
-  return playState === "playing" && failedLineIndex == null;
+  return playState === "playing" && failedLineIndex === null;
 }
 
 export function isRehearsalLineSpeaking(state: RehearsalSpeakingState): boolean {

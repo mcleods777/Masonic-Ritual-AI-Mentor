@@ -13,81 +13,15 @@ import {
   openDB,
   DOCUMENTS_STORE,
   SECTIONS_STORE,
-  SETTINGS_STORE,
 } from "./idb-schema";
-
-// ============================================================
-// Web Crypto encryption for ritual text at rest
-// ============================================================
-
-async function getOrCreateKey(): Promise<CryptoKey> {
-  const db = await openDB();
-
-  // Try to load existing key
-  const existingKey = await new Promise<CryptoKey | null>((resolve, reject) => {
-    const tx = db.transaction(SETTINGS_STORE, "readonly");
-    const store = tx.objectStore(SETTINGS_STORE);
-    const request = store.get("encryption-key");
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      if (request.result) {
-        crypto.subtle
-          .importKey("jwk", request.result.value, { name: "AES-GCM", length: 256 }, true, [
-            "encrypt",
-            "decrypt",
-          ])
-          .then(resolve)
-          .catch(() => resolve(null));
-      } else {
-        resolve(null);
-      }
-    };
-  });
-
-  if (existingKey) {
-    db.close();
-    return existingKey;
-  }
-
-  // Generate new key
-  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, [
-    "encrypt",
-    "decrypt",
-  ]);
-
-  // Store it
-  const jwk = await crypto.subtle.exportKey("jwk", key);
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(SETTINGS_STORE, "readwrite");
-    const store = tx.objectStore(SETTINGS_STORE);
-    const request = store.put({ key: "encryption-key", value: jwk });
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve();
-  });
-
-  db.close();
-  return key;
-}
-
-async function encrypt(text: string): Promise<{ ciphertext: ArrayBuffer; iv: Uint8Array }> {
-  const key = await getOrCreateKey();
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const encoded = new TextEncoder().encode(text);
-  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
-  return { ciphertext, iv };
-}
-
-async function decrypt(ciphertext: ArrayBuffer, iv: Uint8Array): Promise<string> {
-  const key = await getOrCreateKey();
-  const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv: iv as Uint8Array<ArrayBuffer> }, key, ciphertext);
-  return new TextDecoder().decode(decrypted);
-}
+import { encrypt, decrypt } from "./storage-crypto";
+import { getDocumentLifecycle, type DocumentLifecycleMetadata } from "./document-lifecycle";
 
 // ============================================================
 // Document storage API
 // ============================================================
 
-export interface StoredDocument {
+export interface StoredDocument extends DocumentLifecycleMetadata {
   id: string;
   title: string;
   createdAt: string;
@@ -95,7 +29,7 @@ export interface StoredDocument {
   isMRAM: boolean;
 }
 
-interface StoredDocumentRecord {
+interface StoredDocumentRecord extends DocumentLifecycleMetadata {
   id: string;
   title: string;
   rawTextCipher: ArrayBuffer;
@@ -128,46 +62,33 @@ interface StoredSectionRecord {
   audioIv?: Uint8Array;
 }
 
+function assertReadableLifecycle(doc: DocumentLifecycleMetadata): void {
+  const lifecycle = getDocumentLifecycle(doc);
+  if (lifecycle === "expired") throw new Error("Document has expired");
+  if (lifecycle === "invalid") throw new Error("Invalid document lifecycle metadata");
+}
+
 /**
  * Save an MRAM document to IndexedDB with encryption.
  * Cipher text and plain text are encrypted into separate fields.
  */
-export async function saveMRAMDocument(mramDoc: MRAMDocument): Promise<string> {
+interface PreparedImport {
+  id: string;
+  document: StoredDocumentRecord;
+  sections: StoredSectionRecord[];
+}
+
+async function prepareImport(mramDoc: MRAMDocument): Promise<PreparedImport> {
+  const expiresAt = mramDoc.metadata.expiresAt ?? null;
+  assertReadableLifecycle({ lifecycleVersion: 1, expiresAt });
   const id = crypto.randomUUID();
-  const db = await openDB();
+  const sourceSections = mramToSections(mramDoc);
+  const { ciphertext: rawTextCipher, iv: rawTextIv } = await encrypt(mramToPlainText(mramDoc));
+  const sections: StoredSectionRecord[] = [];
 
-  // Build plain-text-only representation for AI context
-  const plainText = mramToPlainText(mramDoc);
-  const { ciphertext: rawTextCipher, iv: rawTextIv } = await encrypt(plainText);
-
-  const sections = mramToSections(mramDoc);
-  const title = `${mramDoc.metadata.degree} - ${mramDoc.metadata.ceremony}`;
-
-  // Save document record
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(DOCUMENTS_STORE, "readwrite");
-    const store = tx.objectStore(DOCUMENTS_STORE);
-    const request = store.put({
-      id,
-      title,
-      rawTextCipher,
-      rawTextIv,
-      createdAt: new Date().toISOString(),
-      sectionCount: sections.length,
-      isMRAM: true,
-    } as StoredDocumentRecord);
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve();
-  });
-
-  // Encrypt and save each section (cipher + plain separately)
-  for (const section of sections) {
+  for (const section of sourceSections) {
     const { ciphertext: textCipher, iv: textIv } = await encrypt(section.text);
     const { ciphertext: cipherTextCipher, iv: cipherTextIv } = await encrypt(section.cipherText);
-
-    // Encrypt pre-rendered audio too if present. Audio bytes are already
-    // base64; we encrypt them at rest to maintain the "nothing sensitive
-    // sits in plain IndexedDB" invariant.
     let audioCipher: ArrayBuffer | undefined;
     let audioIv: Uint8Array | undefined;
     if (section.audio) {
@@ -175,32 +96,79 @@ export async function saveMRAMDocument(mramDoc: MRAMDocument): Promise<string> {
       audioCipher = encrypted.ciphertext;
       audioIv = encrypted.iv;
     }
-
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(SECTIONS_STORE, "readwrite");
-      const store = tx.objectStore(SECTIONS_STORE);
-      const request = store.put({
-        id: `${id}-${section.id}`,
-        documentId: id,
-        degree: section.degree,
-        sectionName: section.sectionName,
-        speaker: section.speaker,
-        textCipher,
-        textIv,
-        cipherTextCipher,
-        cipherTextIv,
-        order: section.order,
-        gavels: section.gavels,
-        action: section.action,
-        ...(section.style ? { style: section.style } : {}),
-        ...(audioCipher && audioIv ? { audioCipher, audioIv } : {}),
-      } as StoredSectionRecord);
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve();
+    sections.push({
+      id: `${id}-${section.id}`, documentId: id, degree: section.degree,
+      sectionName: section.sectionName, speaker: section.speaker, textCipher, textIv,
+      cipherTextCipher, cipherTextIv, order: section.order, gavels: section.gavels,
+      action: section.action, ...(section.style ? { style: section.style } : {}),
+      ...(audioCipher && audioIv ? { audioCipher, audioIv } : {}),
     });
   }
 
-  db.close();
+  // Async encryption can cross the expiration boundary; do not commit stale data.
+  assertReadableLifecycle({ lifecycleVersion: 1, expiresAt });
+  return {
+    id,
+    document: {
+      id, title: `${mramDoc.metadata.degree} - ${mramDoc.metadata.ceremony}`,
+      rawTextCipher, rawTextIv, createdAt: new Date().toISOString(),
+      sectionCount: sections.length, isMRAM: true, lifecycleVersion: 1, expiresAt,
+    },
+    sections,
+  };
+}
+
+async function commitImports(imports: PreparedImport[]): Promise<string[]> {
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([DOCUMENTS_STORE, SECTIONS_STORE], "readwrite");
+      let failure: unknown;
+      let abortRequested = false;
+      const abort = () => {
+        if (abortRequested) return;
+        abortRequested = true;
+        try { tx.abort(); } catch (error) { failure ??= error; }
+      };
+      tx.oncomplete = () => {
+        if (failure) reject(failure);
+        else resolve();
+      };
+      tx.onerror = () => {
+        failure ??= tx.error ?? new Error("IndexedDB transaction failed");
+        abort();
+      };
+      tx.onabort = () => reject(failure ?? tx.error ?? new Error("IndexedDB transaction aborted"));
+
+      try {
+        // Preparation and database opening are asynchronous; every item must
+        // still be readable at the single commit boundary.
+        for (const item of imports) assertReadableLifecycle(item.document);
+        const documents = tx.objectStore(DOCUMENTS_STORE);
+        const sections = tx.objectStore(SECTIONS_STORE);
+        for (const item of imports) {
+          documents.put(item.document);
+          for (const section of item.sections) sections.put(section);
+        }
+      } catch (error) {
+        failure = error;
+        abort();
+      }
+    });
+    return imports.map(({ id }) => id);
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveMRAMDocuments(mramDocs: MRAMDocument[]): Promise<string[]> {
+  if (mramDocs.length === 0) return [];
+  const imports = await Promise.all(mramDocs.map(prepareImport));
+  return commitImports(imports);
+}
+
+export async function saveMRAMDocument(mramDoc: MRAMDocument): Promise<string> {
+  const [id] = await saveMRAMDocuments([mramDoc]);
   return id;
 }
 
@@ -243,6 +211,10 @@ export async function listDocuments(): Promise<StoredDocument[]> {
           createdAt: d.createdAt,
           sectionCount: d.sectionCount,
           isMRAM: d.isMRAM || false,
+          ...(Object.prototype.hasOwnProperty.call(d, "lifecycleVersion")
+            ? { lifecycleVersion: d.lifecycleVersion } : {}),
+          ...(Object.prototype.hasOwnProperty.call(d, "expiresAt")
+            ? { expiresAt: d.expiresAt } : {}),
         }))
       );
     };
@@ -256,6 +228,18 @@ export async function listDocuments(): Promise<StoredDocument[]> {
  */
 export async function getDocumentSections(documentId: string): Promise<RitualSectionWithCipher[]> {
   const db = await openDB();
+  const document = await new Promise<StoredDocumentRecord | undefined>((resolve, reject) => {
+    const tx = db.transaction(DOCUMENTS_STORE, "readonly");
+    const request = tx.objectStore(DOCUMENTS_STORE).get(documentId);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result as StoredDocumentRecord | undefined);
+  });
+  if (!document) {
+    db.close();
+    throw new Error("Document not found");
+  }
+  try { assertReadableLifecycle(document); } catch (error) { db.close(); throw error; }
+
   const records = await new Promise<StoredSectionRecord[]>((resolve, reject) => {
     const tx = db.transaction(SECTIONS_STORE, "readonly");
     const store = tx.objectStore(SECTIONS_STORE);
@@ -269,6 +253,7 @@ export async function getDocumentSections(documentId: string): Promise<RitualSec
   // Decrypt each section
   const sections: RitualSectionWithCipher[] = [];
   for (const record of records) {
+    assertReadableLifecycle(document);
     const text = await decrypt(record.textCipher, record.textIv);
 
     // Decrypt cipher text if available (MRAM docs), otherwise use plain text
@@ -282,6 +267,9 @@ export async function getDocumentSections(documentId: string): Promise<RitualSec
     if (record.audioCipher && record.audioIv) {
       audio = await decrypt(record.audioCipher, record.audioIv);
     }
+    // Re-check after asynchronous decryption so a document cannot become
+    // readable merely because decryption started before its deadline.
+    assertReadableLifecycle(document);
 
     sections.push({
       id: record.id,
@@ -317,7 +305,10 @@ export async function getDocumentPlainText(documentId: string): Promise<string> 
   db.close();
 
   if (!record) throw new Error("Document not found");
-  return decrypt(record.rawTextCipher, record.rawTextIv);
+  assertReadableLifecycle(record);
+  const text = await decrypt(record.rawTextCipher, record.rawTextIv);
+  assertReadableLifecycle(record);
+  return text;
 }
 
 /**

@@ -31,7 +31,7 @@ const MASONIC_PROMPT = [
   "Entered Apprentice, Fellow Craft, Master Mason.",
   "Obligation, due guard, sign, token, grip.",
   "Meridian height. Profane. Brethren.",
-  "Lodge assembled. Purgation. Colloquy.",
+  "Lodge assembled. Purgation. Colloquy. Vouchsafe.",
 ].join(" ");
 
 export async function POST(req: NextRequest) {

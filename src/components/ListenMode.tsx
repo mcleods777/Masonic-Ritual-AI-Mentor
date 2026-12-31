@@ -25,9 +25,12 @@ type PlayState = "idle" | "playing" | "paused" | "finished";
 export default function ListenMode({ sections }: ListenModeProps) {
   const [playState, setPlayState] = useState<PlayState>("idle");
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [lastSource, setLastSource] = useState("");
+  const [failedLineIndex, setFailedLineIndex] = useState<number | null>(null);
   const cancelledRef = useRef(false);
   const pausedRef = useRef(false);
   const resumeRef = useRef<(() => void) | null>(null);
+  const recoveryRef = useRef<((choice: "retry" | "skip") => void) | null>(null);
   const playGenRef = useRef(0); // generation counter to prevent overlapping playFrom loops
   const voiceMapRef = useRef<Map<string, RoleVoiceProfile>>(new Map());
   const scriptContainerRef = useRef<HTMLDivElement>(null);
@@ -81,12 +84,18 @@ export default function ListenMode({ sections }: ListenModeProps) {
     }
   }, [currentIndex]);
 
+  // Get display name for a role
 
   // Walk through every line, speaking each one
   const playFrom = useCallback(
     async (startIndex: number) => {
       // Bump generation so any previous playFrom loop will exit
       const gen = ++playGenRef.current;
+      if (recoveryRef.current) {
+        recoveryRef.current("skip");
+        recoveryRef.current = null;
+      }
+      setFailedLineIndex(null);
       cancelledRef.current = false;
       pausedRef.current = false;
       setPlayState("playing");
@@ -124,7 +133,8 @@ export default function ListenMode({ sections }: ListenModeProps) {
             for (let attempt = 0; attempt < 2 && !spoken; attempt++) {
               if (stale()) return;
               try {
-                await speakAsRole(cleanText, section.speaker, voiceMapRef.current, section.style, section.audio);
+                await speakAsRole(cleanText, section.speaker, voiceMapRef.current, section.style, section.audio,
+                  source => { if (!stale()) setLastSource(`Line ${i + 1} · ${source}`); });
                 spoken = true;
               } catch (err) {
                 // Don't retry if this was an intentional abort (user tapped a different line)
@@ -136,11 +146,26 @@ export default function ListenMode({ sections }: ListenModeProps) {
                 if (attempt === 0) {
                   // Wait before retry
                   await new Promise((r) => setTimeout(r, 1000));
-                } else {
-                  // Final failure — pause before advancing so user notices the skip
-                  await new Promise((r) => setTimeout(r, 1500));
                 }
               }
+            }
+            if (!spoken && !stale()) {
+              setFailedLineIndex(i);
+              setPlayState("paused");
+              let recoveryResolver: ((choice: "retry" | "skip") => void) | null = null;
+              const recovery = await new Promise<"retry" | "skip">((resolve) => {
+                recoveryResolver = resolve;
+                recoveryRef.current = resolve;
+              });
+              if (recoveryRef.current === recoveryResolver) recoveryRef.current = null;
+              if (stale()) return;
+              setFailedLineIndex(null);
+              if (recovery === "retry") {
+                setPlayState("playing");
+                i--;
+                continue;
+              }
+              setPlayState("playing");
             }
           }
         }
@@ -200,8 +225,19 @@ export default function ListenMode({ sections }: ListenModeProps) {
       resumeRef.current();
       resumeRef.current = null;
     }
+    if (recoveryRef.current) {
+      recoveryRef.current("skip");
+      recoveryRef.current = null;
+    }
+    setFailedLineIndex(null);
     setPlayState("idle");
     setCurrentIndex(0);
+  }, []);
+
+  const handleRecovery = useCallback((choice: "retry" | "skip") => {
+    if (!recoveryRef.current) return;
+    recoveryRef.current(choice);
+    recoveryRef.current = null;
   }, []);
 
   /* -------------------------------------------------------------- */
@@ -220,6 +256,11 @@ export default function ListenMode({ sections }: ListenModeProps) {
       // could both race past the old single stopSpeaking() call and
       // end up with two audio blobs playing in sequence (briefly overlapping).
       const gen = ++playGenRef.current;
+      if (recoveryRef.current) {
+        recoveryRef.current("skip");
+        recoveryRef.current = null;
+      }
+      setFailedLineIndex(null);
       cancelledRef.current = false;
       pausedRef.current = false;
       stopSpeaking();
@@ -260,6 +301,7 @@ export default function ListenMode({ sections }: ListenModeProps) {
               voiceMapRef.current,
               section.style,
               section.audio,
+              source => { if (!stale()) setLastSource(`Line ${index + 1} · ${source}`); },
             );
           }
         }
@@ -285,6 +327,10 @@ export default function ListenMode({ sections }: ListenModeProps) {
       if (resumeRef.current) {
         resumeRef.current();
       }
+      if (recoveryRef.current) {
+        recoveryRef.current("skip");
+        recoveryRef.current = null;
+      }
       stopSpeaking();
       void allowScreenSleep();
     };
@@ -306,6 +352,7 @@ export default function ListenMode({ sections }: ListenModeProps) {
   // cache key). preloadGeminiRitual internally skips cache hits, so
   // repeat mounts are cheap. Errors are swallowed end-to-end.
   useEffect(() => {
+    if (process.env.NEXT_PUBLIC_LOCAL_GEMINI === "1") return;
     let abortFn: (() => void) | null = null;
     let cancelled = false;
 
@@ -347,6 +394,9 @@ export default function ListenMode({ sections }: ListenModeProps) {
               Sit back and listen to the full ceremony read aloud, each officer in a distinct voice.
               Tap any line to hear it.
             </p>
+            {process.env.NODE_ENV !== "production" && lastSource && (
+              <p className="text-sm text-amber-200 mt-1">{lastSource}</p>
+            )}
           </div>
           {!isTTSAvailable() && (
             <p className="text-xs text-red-400 max-w-xs text-right">
@@ -393,6 +443,7 @@ export default function ListenMode({ sections }: ListenModeProps) {
           ) : (
             <button
               onClick={handlePlay}
+              disabled={failedLineIndex !== null}
               className="px-6 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-semibold transition-colors flex items-center gap-2"
             >
               <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
@@ -447,6 +498,16 @@ export default function ListenMode({ sections }: ListenModeProps) {
             />
           </div>
         )}
+
+        {failedLineIndex !== null && (
+          <div role="alert" className="mt-4 rounded-lg border border-red-500/40 bg-red-500/10 p-3">
+            <p className="text-sm text-red-200">Audio failed for line {failedLineIndex + 1}. Choose an action to continue.</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => handleRecovery("retry")} className="px-4 py-2 rounded-md bg-amber-600 text-white font-semibold" aria-label="Retry failed line">Retry</button>
+              <button type="button" onClick={() => handleRecovery("skip")} className="px-4 py-2 rounded-md bg-zinc-700 text-zinc-200 font-semibold" aria-label="Skip failed line">Skip</button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Script view — simple scrollable list */}
@@ -457,7 +518,7 @@ export default function ListenMode({ sections }: ListenModeProps) {
         {sections.map((section, i) => {
           const isPast = i < currentIndex && playState !== "idle";
           const isCurrent = i === currentIndex && playState !== "idle";
-          const isSpeaking = isListenLineSpeaking(playState) && isCurrent;
+          const isSpeaking = isListenLineSpeaking(playState, failedLineIndex) && isCurrent;
           const gavels = section.gavels > 0 ? section.gavels : countGavelMarks(section.text);
           const cleanText = cleanRitualText(section.text);
           const displayText = section.cipherText || cleanText;
