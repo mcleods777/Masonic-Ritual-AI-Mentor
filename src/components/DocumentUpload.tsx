@@ -317,7 +317,7 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
         id="file-input"
         type="file"
         className="hidden"
-        accept=".mram,.zip,application/zip"
+        onClick={(event) => event.stopPropagation()}
         onChange={handleFileInput}
       />
 
@@ -348,7 +348,16 @@ export default function DocumentUpload({ onDocumentSaved }: DocumentUploadProps)
               Drop your encrypted ritual file here
             </p>
             <p className="text-sm text-zinc-500 mt-1">
-              Accepts .mram files (or a .zip containing one)
+              Choose a .mram file or a ZIP containing one or more .mram files.
+            </p>
+            <p className="text-sm text-zinc-300 mt-2">
+              iPhone or iPad: Tap Share → Save to Files on the attachment. Then tap Choose file below and browse to the saved file. No need to unzip it.
+            </p>
+            <button type="button" className="mt-3 rounded-lg bg-amber-400 px-5 py-3 font-semibold text-zinc-950">
+              Choose file
+            </button>
+            <p className="sr-only">
+              The file picker allows all file types because iOS may not recognize .mram files.
             </p>
             <p className="text-xs text-zinc-600 mt-2">
               Your ritual file is decrypted and re-encrypted entirely on your device.
