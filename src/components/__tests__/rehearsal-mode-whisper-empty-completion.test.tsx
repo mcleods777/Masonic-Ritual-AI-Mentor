@@ -153,10 +153,22 @@ it("defaults to coded words and hides them without restarting the mic", async ()
   expect(engine.start).toHaveBeenCalledTimes(1);
 });
 
-it.each(["", "A blue square."])("never substitutes plain text for a missing or copied cue: %s", async (cipher) => {
-  await startWhisper(cipher);
-  expect(screen.getByText(/No coded words/)).toBeTruthy();
+it.each(["Full rehearsal", "My lines only"])("shows uncoded rows before recall in %s", async mode => {
+  const script = [sections[0],
+    { ...sections[0], id: "second", order: 1, text: "Green circle.", cipherText: "Green circle." },
+    { ...sections[0], id: "third", order: 2, text: "Red star.", cipherText: "R st." }];
+  render(<RehearsalMode sections={script} />);
+  const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", {name}));
+  click(/WM/); click(mode); click(/Start Rehearsal/);
+  const practice = await screen.findByRole("button", {name: "Practice this chunk"});
+  expect(screen.getByText("A blue square.")).toBeTruthy();
+  expect(screen.getByText("Green circle.")).toBeTruthy();
+  expect(screen.getByText("R st.")).toBeTruthy();
+  expect(screen.queryByText("Red star.")).toBeNull();
+  expect(screen.queryByText("Reveal words")).toBeNull();
+  fireEvent.click(practice);
   expect(screen.queryByText("A blue square.")).toBeNull();
+  expect(screen.queryByText("Green circle.")).toBeNull();
 });
 
 it("credits each correct word position once across repeated and combined chunks", async () => {
@@ -259,11 +271,12 @@ it("repeats the combined chunks from the beginning after an incomplete transitio
   await say("A blue");
   expect(screen.getByText("Retry whole line")).toBeTruthy();
   click("Build up the line");
-  for (const part of [a,b,`${a} ${b}`,c,text]) {
-    expect(screen.queryByText(part)).toBeNull();
+  for (const part of [a,b,`${a} ${b}`,c,`${b} ${c}`,text]) {
+    expect(screen.getByText(part)).toBeTruthy();
     expect(screen.queryByText("Retry whole line")).toBeNull();
     if (part !== text) click("Next chunk");
   }
+  click("Previous chunk");
   click("Previous chunk");
   expect(screen.getByText(/Step 4 of 6/)).toBeTruthy();
   click("Previous chunk");
@@ -288,9 +301,10 @@ it("repeats the combined chunks from the beginning after an incomplete transitio
   await waitFor(() => expect(engine.start).toHaveBeenCalledTimes(5));
   await say(`${b} ${c}`);
   await screen.findByText(/Step 6 of 6 · Entire line/);
-  expect(screen.queryByText(text)).toBeNull();
+  expect(screen.getByText(text)).toBeTruthy();
   expect(saveSession).not.toHaveBeenCalled();
   click("Practice entire line");
+  expect(screen.queryByText(text)).toBeNull();
   await waitFor(() => expect(engine.start).toHaveBeenCalledTimes(6));
   await say(a);
   click("Retry whole line");
@@ -323,8 +337,9 @@ it.each(["Full rehearsal", "My lines only"])("defaults to building long lines in
   fireEvent.click(button("Previous chunk"));
   fireEvent.click(button("Previous chunk"));
   expect(engine.start).not.toHaveBeenCalled();
-  expect(document.body.textContent).not.toContain("A blue square stands");
+  expect(document.body.textContent).toContain("A blue square stands");
   fireEvent.click(button("Practice this chunk"));
+  expect(document.body.textContent).not.toContain("A blue square stands");
   await waitFor(() => expect(engine.start).toHaveBeenCalledTimes(1));
 });
 
@@ -347,7 +362,8 @@ it("updates live captions only from browser speech, never the answer", async () 
   for (const transcript of ["A red", "A red triangle"]) {
     await act(async () => engine.onResult?.({transcript, isFinal:false, confidence:0.5}));
     expect(captions.textContent).toBe(transcript);
-    expect(document.body.textContent).not.toContain("blue square");
+    expect(captions.textContent).not.toContain("blue square");
+    expect(screen.getByText("A blue square.")).toBeTruthy();
   }
 });
 

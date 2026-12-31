@@ -1318,10 +1318,10 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
 
       {wordProgress}
 
-      {!recalling && currentSection?.speaker === selectedRole && (
+      {!recalling && currentSection?.speaker === selectedRole && codedCue(currentSection) && (
         <button type="button" onClick={() => setRevealed(value => !value)}
           className="min-h-11 rounded-lg bg-zinc-800 px-4 py-2 text-sm font-semibold text-amber-200 hover:bg-zinc-700">
-          {revealed ? (codedCue(currentSection) ? "Show cipher" : "Hide words") : "Reveal words"}
+          {revealed ? "Show cipher" : "Reveal words"}
         </button>
       )}
       {leadIn && (
@@ -1343,9 +1343,13 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
           const gavels = section.gavels > 0 ? section.gavels : countGavelMarks(section.text);
           const cleanText = cleanRitualText(section.text);
           const cue = isUserSection && !recalling ? codedCue(section) : null;
-          const displayText = isUserSection
-            ? (isCurrent && revealed && !recalling ? target : cue && isCurrent && chunk !== null && !entireLine ? chunkCue(cue, chunks.slice(), part, together) : cue)
-            : section.cipherText || cleanText;
+          let displayText = section.cipherText || cleanText;
+          if (isUserSection) {
+            if (recalling) displayText = "";
+            else if (!cue || (isCurrent && revealed)) displayText = isCurrent ? target : cleanText;
+            else if (isCurrent && chunk !== null && !entireLine) displayText = chunkCue(cue, chunks.slice(), part, together);
+            else displayText = cue;
+          }
 
           // Auto-advance visual: when the user just recited a line with
           // accuracy >= threshold, render a green highlight + checkmark for
