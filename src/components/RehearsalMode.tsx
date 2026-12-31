@@ -98,7 +98,23 @@ interface LineResult {
   comparison: ComparisonResult;
 }
 
-export default function RehearsalMode({ sections: script, documentId, documentTitle }: RehearsalModeProps) {
+export default function RehearsalMode({ sections: source, documentId, documentTitle }: RehearsalModeProps) {
+  // Older imports may store the shared WM/Chaplain turn under Ch. Keep the
+  // original script indices and audio; Listen still receives the source.
+  const prayerIndex = useMemo(() => source.findIndex(line => {
+    const context = `${documentTitle ?? ""} ${line.degree} ${line.sectionName}`;
+    return /\b(?:entered apprentice|e\.?\s?a|first degree)\b/i.test(context) &&
+      /\binitiation\b/i.test(context) && /^\W*vouchsafe\b/i.test(cleanRitualText(line.text));
+  }), [source, documentTitle]);
+  const script = useMemo(() => {
+    if (prayerIndex < 0) return source;
+    const master = source.find(line => line.speaker === "WM")?.speaker ??
+      source.find(line => /^(wm|worshipfulmaster)$/i.test(line.speaker?.replace(/[.\s]/g, "") ?? ""))?.speaker;
+    if (!master || source[prayerIndex].speaker === master) return source;
+    const corrected = source.slice();
+    corrected[prayerIndex] = { ...source[prayerIndex], speaker: master };
+    return corrected;
+  }, [source, prayerIndex]);
   const [revealed, setRevealed] = useState(false);
   // Setup state
   const [selectedRole, setSelectedRole] = useState<string | null>(null);
@@ -1400,6 +1416,9 @@ export default function RehearsalMode({ sections: script, documentId, documentTi
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                     </svg>
                   </span>
+                )}
+                {(indices?.[i] ?? i) === prayerIndex && (
+                  <span className="block text-sm font-semibold">Initiation prayer</span>
                 )}
                 {isUserSection ? (
                   <span className={isCurrent ? "text-lg font-medium leading-relaxed" : ""}>

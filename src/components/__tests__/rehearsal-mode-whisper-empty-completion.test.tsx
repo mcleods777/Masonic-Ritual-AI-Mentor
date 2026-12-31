@@ -115,7 +115,31 @@ it("uses browser recognition in the local preview and scores after silence witho
 const sections = [{
   id: "s1", degree: "QA", sectionName: "QA", speaker: "WM", text: "A blue square.",
   cipherText: "", order: 0, gavels: 0, action: null,
-}] as never[];
+}];
+
+it.each(["Full rehearsal", "My lines only"])("offers the initiation prayer to WM in %s", async mode => {
+  const prayer = Object.assign({}, sections[0], { speaker: mode === "Full rehearsal" ? "WM" : "Ch", degree: "Entered Apprentice",
+    text: "Vouchsafe a sunny afternoon.", cipherText: "V a s a." });
+  const script = [prayer, Object.assign({}, sections[0], {id:"next", order:1, degree:"Entered Apprentice"})];
+  render(<RehearsalMode sections={script} documentTitle="Entered Apprentice - Initiation" />);
+  const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", {name}));
+  expect(screen.getByRole("button", {name:/WM/}).textContent).toContain("0 of 2 lines");
+  click(/WM/); click(mode); click(/Start Rehearsal/);
+  await screen.findByRole("button", {name:"Practice this chunk"});
+  expect(screen.getByText("Initiation prayer")).toBeTruthy();
+  expect(screen.getByText("V a s a.")).toBeTruthy();
+  click("Reveal words");
+  expect(screen.getByText(prayer.text)).toBeTruthy();
+  expect(prayer.speaker).toBe(mode === "Full rehearsal" ? "WM" : "Ch");
+});
+
+it.each([["EA - Opening", "Vouchsafe a sunny afternoon."], ["EA - Initiation", "A different line."],
+  ["Other - Initiation", "Vouchsafe a sunny afternoon."]])("keeps unrelated roles intact for %s", (title, text) => {
+  const other = Object.assign({}, sections[0], {id:"other", order:1, speaker:"Ch", text});
+  render(<RehearsalMode sections={[sections[0], other]} documentTitle={title} />);
+  expect(screen.getByRole("button", {name:/WM/}).textContent).toContain("0 of 1 line");
+  expect(screen.getByRole("button", {name:/Chaplain/})).toBeTruthy();
+});
 
 it("defaults to coded words and hides them without restarting the mic", async () => {
   await startWhisper("A bl sq.");
