@@ -286,6 +286,36 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
   const resume = chunk === null && currentComparison ? resumePoint(transcript, currentComparison) : null;
 
   // Count how many of the user's lines exist in this ceremony
+  // Store only an original script position, never the words or recording.
+  const [bookmark, setBookmark] = useState<number | null>(null);
+  const [bookmarkError, setBookmarkError] = useState(false);
+  const bookmarkKey = documentId && selectedRole
+    ? `mentor:place:v1:${documentId}:${availableRoles.indexOf(selectedRole)}` : null;
+  useEffect(() => {
+    try {
+      const raw = bookmarkKey ? localStorage.getItem(bookmarkKey) : null;
+      setBookmark(raw && /^\d+$/.test(raw) ? Number(raw) : null);
+      setBookmarkError(false);
+    } catch { setBookmark(null); setBookmarkError(true); }
+  }, [bookmarkKey]);
+  const markLine = useCallback((index: number) => {
+    const original = indices?.[index] ?? index;
+    const line = script[original];
+    if (!bookmarkKey || !line || line.speaker !== selectedRole || !cleanRitualText(line.text) || passed?.has(original)) return;
+    setBookmark(original);
+    try {
+      localStorage.setItem(bookmarkKey, String(original));
+      setBookmarkError(false);
+    } catch { setBookmarkError(true); }
+  }, [bookmarkKey, indices, passed, script, selectedRole]);
+  useEffect(() => {
+    if (!bookmarkKey || bookmark === null || !passed?.has(bookmark)) return;
+    try {
+      if (localStorage.getItem(bookmarkKey) === String(bookmark)) localStorage.removeItem(bookmarkKey);
+    } catch { setBookmarkError(true); }
+    setBookmark(null);
+  }, [bookmark, bookmarkKey, passed]);
+
   // History uses original script positions; solo rows have compact indices.
   // Keep restored credit out of session scores and checkpoint writes.
   const { done, resumeIndex, userLineCount, totalWords, savedWords } = useMemo(() => {
@@ -307,6 +337,10 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
     return { done, resumeIndex, userLineCount, totalWords, savedWords };
   }, [sections, selectedRole, passed, indices]);
 
+  const marked = bookmark !== null && selectedRole && script[bookmark]?.speaker === selectedRole &&
+    !passed?.has(bookmark) && cleanRitualText(script[bookmark].text)
+    ? (indices ? indices.indexOf(bookmark) : bookmark) : -1;
+
   // Coverage counts positions, not attempts: A, B, AB must never credit A or B twice.
   const [completedLines, setCompletedLines] = useState(() => new Set<number>());
   const [credited, setCredited] = useState(() => new Set<string>());
@@ -317,6 +351,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
   const [saveError, setSaveError] = useState(false);
   const wordProgress = (
     <div className="space-y-2 pb-2">
+      {bookmarkError && <p role="alert">This browser could not save your place.</p>}
       {saveError && <p role="alert">Progress could not be saved on this device.</p>}
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm tabular-nums">
         <span className="text-slate-200">Your words: {covered} of {totalWords}</span>
@@ -645,6 +680,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
       };
 
       engine.start();
+      markLine(currentIndex);
       if (provider === "hybrid") {
         // Display only. Whisper owns silence detection, transcriptRef and scoring.
         try {
@@ -667,7 +703,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
     } catch (err) {
       setSttError(err instanceof Error ? err.message : "Failed to start speech recognition");
     }
-  }, [currentSection, submitComparisonResult, stopCaptions]);
+  }, [currentSection, submitComparisonResult, stopCaptions, currentIndex, markLine]);
 
   // Keep ref in sync so advanceToLine can call it without circular deps
   useEffect(() => {
@@ -741,6 +777,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
   }
 
   function retry(index: number | null, kept = "") {
+    markLine(currentIndex);
     prepareAttempt(index, kept);
     setChunkPreview(false);
     if (inputMode === "type") {
@@ -838,6 +875,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
     async (index: number) => {
       if (index < 0 || index >= sections.length) return;
 
+      markLine(index);
       // Stop everything in-flight
       const gen = ++advanceGenRef.current;
       cancelledRef.current = false;
@@ -892,7 +930,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
       // Silent-advance or AI-speaks: continue rehearsal from the next line.
       advanceToLine(index + 1);
     },
-    [stopCaptions, sections, advanceToLine, selectedRole, beginTurn],
+    [stopCaptions, sections, advanceToLine, selectedRole, beginTurn, markLine],
   );
 
   // Click-to-speak: tap the current line's text to re-hear it (one-shot).
@@ -1194,8 +1232,8 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
               </div>
 
               <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-                {done.size > 0 && resumeIndex >= 0 && (
-                  <button type="button" onClick={() => startRehearsal(resumeIndex)}
+                {(marked >= 0 || done.size > 0) && resumeIndex >= 0 && (
+                  <button type="button" onClick={() => startRehearsal(marked >= 0 ? marked : resumeIndex)}
                     className="min-h-11 rounded-lg bg-amber-200 px-6 py-3 font-semibold text-slate-950 hover:bg-amber-100">
                     Resume Practice
                   </button>
@@ -1402,7 +1440,8 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
               id={`rehearsal-line-${i}`}
               data-completed={completed || undefined}
               aria-current={isCurrent ? "step" : undefined}
-              onClick={() => !isCurrent && jumpToLine(i)}
+              data-in-progress={marked === i || undefined}
+              onClick={() => isCurrent ? markLine(i) : jumpToLine(i)}
               className={`
                 script-line flex gap-3 px-3 py-2 rounded-lg mb-1 transition-all
                 ${!isCurrent ? "cursor-pointer hover:bg-white/5" : ""}
@@ -1428,6 +1467,7 @@ export default function RehearsalMode({ sections: source, documentId, documentTi
                   <span className="flex flex-col items-end leading-tight">
                     <span className="speaker-name">{getRoleDisplayName(section.speaker)}</span>
                     <span className="speaker-abbrev">{section.speaker}</span>
+                    {marked === i && <span className="block text-xs text-yellow-200">In progress</span>}
                     {completed && <span className="line-complete-label">✓ Complete</span>}
                   </span>
                 ) : "---"}

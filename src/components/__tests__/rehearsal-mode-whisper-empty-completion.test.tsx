@@ -38,6 +38,51 @@ vi.mock("@/lib/performance-history", () => ({ saveSession }));
 const history = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 vi.mock("@/lib/encrypted-history", () => ({ getEncryptedBundles: history }));
 
+it("marks a whole-line attempt without granting completion", async () => {
+  await startWhisper();
+  expect(screen.getByText("In progress")).toBeTruthy();
+  expect(screen.queryByText(/✓ Complete/)).toBeNull();
+});
+
+it("bookmarks a selected unfinished line across sessions and scopes without scoring it", async () => {
+  const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {configurable: true, value: vi.fn()});
+  onTestFinished(() => {
+    if (scroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", scroll);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  });
+  const script = ["WM", "SW", "WM", "WM"].map((speaker, order) => ({
+    ...sections[0], id: String(order), speaker, order, text: `Blue gate number ${order}.`,
+  }));
+  const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", {name}));
+  const open = async () => {
+    const view = render(<RehearsalMode sections={script} documentId="bookmark" />);
+    click(/WM/);
+    await screen.findByText(/0% complete · 0 of 3 lines/);
+    return view;
+  };
+  const row = (i: number) => document.getElementById(`rehearsal-line-${i}`)!;
+  const first = await open();
+  click("My lines only"); click(/Start Rehearsal/);
+  fireEvent.click(row(2));
+  expect(row(2).textContent).toContain("In progress");
+  first.unmount();
+  const second = await open();
+  click("Full rehearsal"); click("Resume Practice");
+  expect(row(3).getAttribute("aria-current")).toBe("step");
+  expect(row(3).dataset.inProgress).toBe("true");
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("0");
+  expect(saveSession).not.toHaveBeenCalled();
+  second.unmount();
+  await open(); click(/Start Rehearsal/);
+  expect(row(3).dataset.inProgress).toBe("true");
+  fireEvent.click(row(3)); click("Practice this chunk");
+  await waitFor(() => expect(engine.onResult).toBeTruthy());
+  await act(async () => engine.onResult?.({transcript:script[3].text,isFinal:true,confidence:1}));
+  expect(row(3).dataset.inProgress).toBeUndefined();
+  expect(row(3).dataset.completed).toBe("true");
+});
+
 it.each(["Full rehearsal", "My lines only"])("resumes the first gap with saved word credit in %s", async mode => {
   const savedScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {configurable: true, value: vi.fn()});

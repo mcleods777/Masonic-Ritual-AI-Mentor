@@ -50,6 +50,10 @@ body { --background:#091626; --brass:#ebc589; --linen:#fff4df; }
   .lodge-room .sticky-transport > [role="status"] > span {justify-content:center}
 }
 .lodge-room .script-line {line-height:1.65}
+.lodge-room .script-line[data-in-progress] {
+  background:#49390f; box-shadow:inset 4px 0 #ffda49; opacity:1;
+}
+.lodge-room .script-line[data-in-progress] > span {color:#ffedaa}
 .lodge-room .script-line[data-completed]:not([aria-current]) {
   background:#123c34; box-shadow:inset 4px 0 #62d6a5;
 }
